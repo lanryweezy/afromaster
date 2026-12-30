@@ -7,13 +7,77 @@ interface InteractiveMasteringCanvasProps {
   mode: 'eq' | 'dynamics';
 }
 
-const InteractiveMasteringCanvas: React.FC<InteractiveMasteringCanvasProps> = ({ settings, onChange, mode }) => {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const [isDragging, setIsDragging] = useState<string | null>(null);
+interface EqNode {
+  id: 'bass' | 'lowMid' | 'mid' | 'presence' | 'treble';
+  label: string;
+  freq: number;
+  gain: number;
+  draggableFreq: boolean;
+}
 
-  const padding = 40;
-  const width = 800;
-  const height = 400;
+const MIN_FREQ = 20;
+const MAX_FREQ = 20000;
+const MIN_LOG = Math.log10(MIN_FREQ);
+const MAX_LOG = Math.log10(MAX_FREQ);
+
+const InteractiveMasteringCanvas: React.FC<InteractiveMasteringCanvasProps> = ({
+  settings,
+  onChange,
+  mode,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [dragging, setDragging] = useState<string | null>(null);
+
+  const width = 760;
+  const height = 270;
+  const padX = 36;
+  const padY = 24;
+  const plotW = width - padX * 2;
+  const plotH = height - padY * 2;
+
+  const freqToX = (f: number) => padX + ((Math.log10(Math.max(MIN_FREQ, Math.min(MAX_FREQ, f))) - MIN_LOG) / (MAX_LOG - MIN_LOG)) * plotW;
+  const xToFreq = (x: number) => Math.pow(10, MIN_LOG + ((x - padX) / plotW) * (MAX_LOG - MIN_LOG));
+  const gainToY = (db: number) => padY + plotH * 0.5 - (db / 8) * (plotH * 0.45);
+  const yToGain = (y: number) => Math.max(-6, Math.min(6, ((padY + plotH * 0.5 - y) / (plotH * 0.45)) * 8));
+
+  const eqNodes: EqNode[] = [
+    { id: 'bass', label: 'LOW', freq: settings.eq.bassFreq, gain: settings.eq.bassGain, draggableFreq: true },
+    { id: 'lowMid', label: '280Hz', freq: 280, gain: settings.eq.lowMidGain, draggableFreq: false },
+    { id: 'mid', label: '1.2k', freq: 1200, gain: settings.eq.midGain, draggableFreq: false },
+    { id: 'presence', label: '3.5k', freq: 3500, gain: settings.eq.presenceGain, draggableFreq: false },
+    { id: 'treble', label: 'AIR', freq: settings.eq.trebleFreq, gain: settings.eq.trebleGain, draggableFreq: true },
+  ];
+
+  // Smooth magnitude approximation of our 5-band shelf + bell EQ plus subsonic HPF
+  const evaluateEqDb = (freq: number): number => {
+    const { eq, subsonicFilterHz } = settings;
+    let db = 0;
+
+    // 24 dB/oct subsonic HPF visual rolloff
+    if (subsonicFilterHz >= 18) {
+      const r = subsonicFilterHz / freq;
+      db += -10 * Math.log10(1 + Math.pow(r, 8));
+    }
+
+    // Low shelf
+    const lowRatio = Math.log2(freq / eq.bassFreq);
+    db += eq.bassGain / (1 + Math.exp(lowRatio * 2.4));
+
+    // Three bell curves (280Hz, 1200Hz, 3500Hz)
+    const bell = (fc: number, g: number, widthOct: number) => {
+      const oct = Math.log2(freq / fc);
+      return g * Math.exp(-(oct * oct) / (2 * widthOct * widthOct));
+    };
+    db += bell(280, eq.lowMidGain, 0.65);
+    db += bell(1200, eq.midGain, 0.8);
+    db += bell(3500, eq.presenceGain, 0.7);
+
+    // High shelf
+    const highRatio = Math.log2(freq / eq.trebleFreq);
+    db += eq.trebleGain / (1 + Math.exp(-highRatio * 2.4));
+
+    return Math.max(-12, Math.min(8, db));
+  };
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -21,216 +85,263 @@ const InteractiveMasteringCanvas: React.FC<InteractiveMasteringCanvasProps> = ({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    // Clear canvas
     ctx.clearRect(0, 0, width, height);
-    
-    // Draw background grid
-    drawGrid(ctx);
 
-    if (mode === 'eq') {
-      drawEQCurve(ctx);
-    } else {
-      drawDynamicsGraph(ctx);
-    }
-  }, [settings, mode]);
-
-  const drawGrid = (ctx: CanvasRenderingContext2D) => {
-    ctx.strokeStyle = '#1e293b';
+    // Subtle studio grid
+    ctx.strokeStyle = 'rgba(255,255,255,0.06)';
     ctx.lineWidth = 1;
-    ctx.beginPath();
-    
-    // Vertical lines (log scale for EQ, linear for dynamics)
-    for (let i = 1; i < 10; i++) {
-      const x = (i / 10) * width;
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, height);
-    }
-    
-    // Horizontal lines
-    for (let i = 1; i < 5; i++) {
-      const y = (i / 5) * height;
-      ctx.moveTo(0, y);
-      ctx.lineTo(width, y);
-    }
-    ctx.stroke();
-  };
-
-  const drawEQCurve = (ctx: CanvasRenderingContext2D) => {
-    const { eq } = settings;
-    
-    ctx.strokeStyle = '#6366f1';
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    
-    // Simple approximation of the EQ curve
-    for (let x = 0; x <= width; x++) {
-      const freq = Math.pow(10, (x / width) * 3 + 1.3); // 20Hz to 20kHz
-      
-      let gain = 0;
-      // Low shelf approx
-      if (freq < eq.bassFreq) {
-        gain += eq.bassGain;
-      } else if (freq < eq.bassFreq * 2) {
-        const t = (freq - eq.bassFreq) / eq.bassFreq;
-        gain += eq.bassGain * (1 - t);
-      }
-      
-      // High shelf approx
-      if (freq > eq.trebleFreq) {
-        gain += eq.trebleGain;
-      } else if (freq > eq.trebleFreq / 2) {
-        const t = (eq.trebleFreq - freq) / (eq.trebleFreq / 2);
-        gain += eq.trebleGain * (1 - t);
-      }
-      
-      const y = height / 2 - (gain * 10);
-      if (x === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    }
-    ctx.stroke();
-
-    // Draw handles
-    drawHandle(ctx, getXFromFreq(eq.bassFreq), height / 2 - (eq.bassGain * 10), 'Bass');
-    drawHandle(ctx, getXFromFreq(eq.trebleFreq), height / 2 - (eq.trebleGain * 10), 'Treble');
-  };
-
-  const drawDynamicsGraph = (ctx: CanvasRenderingContext2D) => {
-    const { limiter } = settings;
-    const threshold = limiter.threshold; // -60 to 0
-    const ratio = 20; // Fixed for limiter
-    
-    ctx.strokeStyle = '#8b5cf6';
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    
-    const threshX = ((threshold + 60) / 60) * width;
-    const threshY = height - ((threshold + 60) / 60) * height;
-    
-    ctx.moveTo(0, height);
-    ctx.lineTo(threshX, threshY);
-    
-    // After threshold, the slope is 1/ratio
-    const endX = width;
-    const endY = threshY - (width - threshX) / ratio;
-    ctx.lineTo(endX, endY);
-    
-    ctx.stroke();
-    
-    // Draw threshold handle
-    drawHandle(ctx, threshX, threshY, 'Thresh');
-  };
-
-  const drawHandle = (ctx: CanvasRenderingContext2D, x: number, y: number, label: string) => {
-    ctx.fillStyle = '#ffffff';
-    ctx.beginPath();
-    ctx.arc(x, y, 6, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = '#6366f1';
-    ctx.lineWidth = 2;
-    ctx.stroke();
-    
-    ctx.fillStyle = '#94a3b8';
-    ctx.font = '10px Inter';
-    ctx.fillText(label, x - 15, y - 15);
-  };
-
-  const getXFromFreq = (freq: number) => {
-    return ((Math.log10(freq) - 1.3) / 3) * width;
-  };
-
-  const getFreqFromX = (x: number) => {
-    return Math.pow(10, (x / width) * 3 + 1.3);
-  };
-
-  const handleMouseDown = (e: React.MouseEvent) => {
-    const rect = canvasRef.current?.getBoundingClientRect();
-    if (!rect) return;
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
 
     if (mode === 'eq') {
-      if (Math.abs(x - getXFromFreq(settings.eq.bassFreq)) < 20) setIsDragging('bass');
-      else if (Math.abs(x - getXFromFreq(settings.eq.trebleFreq)) < 20) setIsDragging('treble');
+      const gridFreqs = [30, 60, 100, 250, 500, 1000, 2500, 5000, 10000, 16000];
+      for (const f of gridFreqs) {
+        const x = freqToX(f);
+        ctx.beginPath();
+        ctx.moveTo(x, padY);
+        ctx.lineTo(x, height - padY);
+        ctx.stroke();
+      }
+      for (const db of [-6, -3, 0, 3, 6]) {
+        const y = gainToY(db);
+        ctx.strokeStyle = db === 0 ? 'rgba(255,255,255,0.14)' : 'rgba(255,255,255,0.05)';
+        ctx.beginPath();
+        ctx.moveTo(padX, y);
+        ctx.lineTo(width - padX, y);
+        ctx.stroke();
+
+        ctx.fillStyle = '#71717a';
+        ctx.font = '10px "JetBrains Mono", monospace';
+        ctx.textAlign = 'right';
+        ctx.fillText(`${db > 0 ? '+' : ''}${db}`, padX - 6, y + 3);
+      }
+
+      // Fill area under EQ curve relative to 0dB
+      const zeroY = gainToY(0);
+      ctx.beginPath();
+      ctx.moveTo(padX, zeroY);
+      for (let px = 0; px <= plotW; px += 2) {
+        const x = padX + px;
+        const db = evaluateEqDb(xToFreq(x));
+        ctx.lineTo(x, gainToY(db));
+      }
+      ctx.lineTo(padX + plotW, zeroY);
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(232, 93, 42, 0.14)';
+      ctx.fill();
+
+      // Main EQ stroke
+      ctx.beginPath();
+      for (let px = 0; px <= plotW; px += 2) {
+        const x = padX + px;
+        const y = gainToY(evaluateEqDb(xToFreq(x)));
+        if (px === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.strokeStyle = '#e85d2a';
+      ctx.lineWidth = 2.25;
+      ctx.stroke();
+
+      // Crossover markers (LR4)
+      ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = 'rgba(245, 158, 11, 0.35)';
+      ctx.lineWidth = 1;
+      for (const xo of [settings.crossover.lowMidHz, settings.crossover.midHighHz]) {
+        const x = freqToX(xo);
+        ctx.beginPath();
+        ctx.moveTo(x, padY);
+        ctx.lineTo(x, height - padY);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+
+      // Draw draggable EQ nodes
+      for (const node of eqNodes) {
+        const nx = freqToX(node.freq);
+        const ny = gainToY(node.gain);
+        const isActive = dragging === node.id;
+
+        ctx.beginPath();
+        ctx.arc(nx, ny, isActive ? 7 : 5.5, 0, Math.PI * 2);
+        ctx.fillStyle = isActive ? '#ffffff' : '#18181c';
+        ctx.fill();
+        ctx.strokeStyle = '#e85d2a';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        ctx.fillStyle = '#d4d4d8';
+        ctx.font = '10px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(`${node.label} ${node.gain >= 0 ? '+' : ''}${node.gain.toFixed(1)}`, nx, ny - 11);
+      }
     } else {
-      const threshX = ((settings.limiter.threshold + 60) / 60) * width;
-      if (Math.abs(x - threshX) < 20) setIsDragging('thresh');
-    }
-  };
+      // Dynamics Transfer Function (Input dB vs Output dB for Multiband + True-Peak Limiter)
+      for (let i = 0; i <= 4; i++) {
+        const x = padX + (plotW * i) / 4;
+        const y = padY + (plotH * i) / 4;
+        ctx.beginPath();
+        ctx.moveTo(x, padY);
+        ctx.lineTo(x, height - padY);
+        ctx.moveTo(padX, y);
+        ctx.lineTo(width - padX, y);
+        ctx.stroke();
+      }
 
-  const handleMouseMove = (e: React.MouseEvent) => {
-    if (!isDragging) return;
-    const rect = canvasRef.current?.getBoundingClientRect();
-    if (!rect) return;
-    const x = Math.max(0, Math.min(width, e.clientX - rect.left));
-    const y = Math.max(0, Math.min(height, e.clientY - rect.top));
+      // 1:1 Unity reference diagonal
+      ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = 'rgba(255,255,255,0.16)';
+      ctx.beginPath();
+      ctx.moveTo(padX, height - padY);
+      ctx.lineTo(width - padX, padY);
+      ctx.stroke();
+      ctx.setLineDash([]);
 
-    if (isDragging === 'bass') {
-      onChange({
-        eq: {
-          ...settings.eq,
-          bassFreq: Math.min(1000, Math.max(20, getFreqFromX(x))),
-          bassGain: Math.min(12, Math.max(-12, (height / 2 - y) / 10))
-        },
-        bassBoost: (height / 2 - y) / 10
-      });
-    } else if (isDragging === 'treble') {
-      onChange({
-        eq: {
-          ...settings.eq,
-          trebleFreq: Math.min(20000, Math.max(2000, getFreqFromX(x))),
-          trebleGain: Math.min(12, Math.max(-12, (height / 2 - y) / 10))
-        },
-        trebleBoost: (height / 2 - y) / 10
-      });
-    } else if (isDragging === 'thresh') {
-      onChange({
-        limiter: {
-          ...settings.limiter,
-          threshold: (x / width) * 60 - 60
+      const dbToX = (db: number) => padX + ((db + 48) / 48) * plotW;
+      const dbToY = (db: number) => height - padY - ((db + 48) / 48) * plotH;
+
+      // Compression + Brickwall Ceiling curve
+      const midBand = settings.bands.mid;
+      const ceiling = settings.limiter.threshold;
+
+      ctx.beginPath();
+      for (let inDb = -48; inDb <= 0; inDb += 0.5) {
+        let outDb = inDb;
+        if (inDb > midBand.threshold) {
+          outDb = midBand.threshold + (inDb - midBand.threshold) / midBand.ratio;
         }
-      });
+        outDb = Math.min(ceiling, outDb + midBand.makeupGain);
+        const x = dbToX(inDb);
+        const y = dbToY(Math.max(-48, outDb));
+        if (inDb === -48) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.strokeStyle = '#e85d2a';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+
+      // Ceiling horizontal guide & draggable handle
+      const ceilY = dbToY(ceiling);
+      ctx.strokeStyle = '#22c55e';
+      ctx.lineWidth = 1.25;
+      ctx.beginPath();
+      ctx.moveTo(padX, ceilY);
+      ctx.lineTo(width - padX, ceilY);
+      ctx.stroke();
+
+      const handleX = dbToX(ceiling);
+      ctx.beginPath();
+      ctx.arc(handleX, ceilY, 6, 0, Math.PI * 2);
+      ctx.fillStyle = '#22c55e';
+      ctx.fill();
+      ctx.fillStyle = '#e4e4e7';
+      ctx.font = '10px "JetBrains Mono", monospace';
+      ctx.textAlign = 'right';
+      ctx.fillText(`True-Peak Ceiling: ${ceiling.toFixed(1)} dBTP`, width - padX - 8, ceilY + 15);
+    }
+  }, [settings, mode, dragging]);
+
+  const getPointerCoords = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const rect = canvasRef.current!.getBoundingClientRect();
+    const scaleX = width / rect.width;
+    const scaleY = height / rect.height;
+    return {
+      x: (e.clientX - rect.left) * scaleX,
+      y: (e.clientY - rect.top) * scaleY,
+    };
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const { x, y } = getPointerCoords(e);
+    if (mode === 'eq') {
+      for (const node of eqNodes) {
+        const nx = freqToX(node.freq);
+        const ny = gainToY(node.gain);
+        if (Math.hypot(x - nx, y - ny) < 22) {
+          setDragging(node.id);
+          e.currentTarget.setPointerCapture(e.pointerId);
+          return;
+        }
+      }
+    } else {
+      setDragging('ceiling');
+      e.currentTarget.setPointerCapture(e.pointerId);
     }
   };
 
-  const handleMouseUp = () => setIsDragging(null);
+  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!dragging) return;
+    const { x, y } = getPointerCoords(e);
+
+    if (mode === 'eq') {
+      const gain = parseFloat(yToGain(y).toFixed(1));
+      const freq = Math.round(xToFreq(Math.max(padX, Math.min(width - padX, x))));
+      if (dragging === 'bass') {
+        onChange({
+          eq: { ...settings.eq, bassFreq: Math.max(45, Math.min(220, freq)), bassGain: gain },
+          bassBoost: gain,
+        });
+      } else if (dragging === 'lowMid') {
+        onChange({ eq: { ...settings.eq, lowMidGain: gain } });
+      } else if (dragging === 'mid') {
+        onChange({ eq: { ...settings.eq, midGain: gain } });
+      } else if (dragging === 'presence') {
+        onChange({ eq: { ...settings.eq, presenceGain: gain } });
+      } else if (dragging === 'treble') {
+        onChange({
+          eq: { ...settings.eq, trebleFreq: Math.max(4500, Math.min(14000, freq)), trebleGain: gain },
+          trebleBoost: gain,
+        });
+      }
+    } else if (dragging === 'ceiling') {
+      const norm = 1 - (y - padY) / plotH;
+      const db = Math.max(-3.0, Math.min(-0.1, parseFloat(((norm * 48) - 48).toFixed(1))));
+      onChange({ limiter: { ...settings.limiter, threshold: db } });
+    }
+  };
+
+  const handlePointerUp = () => setDragging(null);
 
   return (
-    <div className="relative bg-slate-950 rounded-xl border border-slate-800 p-4 shadow-inner overflow-hidden">
-      <div className="flex justify-between items-center mb-4">
-        <h4 className="text-xs font-bold text-slate-500 uppercase tracking-widest">
-          {mode === 'eq' ? 'Parametric EQ Visualizer' : 'Dynamics Response'}
-        </h4>
-        <div className="flex gap-2">
-           <div className="w-2 h-2 rounded-full bg-green-500 animate-pulse"></div>
-           <span className="text-[10px] text-slate-400">Real-time DSP</span>
-        </div>
+    <div className="studio-inset rounded-xl p-4">
+      <div className="flex items-center justify-between mb-2 text-[11px] font-mono text-zinc-500">
+        <span>
+          {mode === 'eq'
+            ? '5-BAND MASTERING EQ · DRAG NODES TO SCULPT'
+            : 'DYNAMICS & TRUE-PEAK CEILING · DRAG CEILING LINE'}
+        </span>
+        <span>
+          {mode === 'eq'
+            ? `HPF ${settings.subsonicFilterHz}Hz · LR4 ${settings.crossover.lowMidHz}/${settings.crossover.midHighHz}Hz`
+            : `Ceiling ${settings.limiter.threshold.toFixed(1)} dBTP`}
+        </span>
       </div>
+
       <canvas
         ref={canvasRef}
         width={width}
         height={height}
-        className="w-full h-auto cursor-crosshair touch-none"
-        onMouseDown={handleMouseDown}
-        onMouseMove={handleMouseMove}
-        onMouseUp={handleMouseUp}
-        onMouseLeave={handleMouseUp}
+        className="w-full h-auto cursor-crosshair touch-none select-none"
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
       />
-      <div className="mt-4 flex justify-between text-[10px] text-slate-600 font-mono">
+
+      <div className="mt-2 flex justify-between px-8 text-[10px] font-mono text-zinc-500">
         {mode === 'eq' ? (
           <>
             <span>20Hz</span>
             <span>100Hz</span>
+            <span>500Hz</span>
             <span>1kHz</span>
-            <span>10kHz</span>
+            <span>5kHz</span>
             <span>20kHz</span>
           </>
         ) : (
           <>
-            <span>-60dB</span>
-            <span>-45dB</span>
-            <span>-30dB</span>
-            <span>-15dB</span>
-            <span>0dB</span>
+            <span>-48 dB</span>
+            <span>-36 dB</span>
+            <span>-24 dB</span>
+            <span>-12 dB</span>
+            <span>0 dBFS</span>
           </>
         )}
       </div>

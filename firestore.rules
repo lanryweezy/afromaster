@@ -1,0 +1,154 @@
+rules_version = '2';
+
+// Assumed Data Model:
+// Collection users (ID: Firebase Auth UID) -> fields:
+//   uid: string (required, immutable, == userId, size 1..128)
+//   email: string (required, immutable, == verified request.auth.token.email, size <= 320)
+//   name: string (required, mutable by owner, size 1..100)
+//   credits: int (required, 0..100000; == 0 on create; client updates may only decrement or keep equal; grants require server Admin SDK)
+//   plan: string (required, immutable to clients; == 'free' on create; enum: free | single | ep | pro | label; upgrades require server Admin SDK)
+//   subscriptionBilling: string (required, immutable to clients; == 'pack' on create; enum: monthly | pack)
+//   subscriptionRenewsAt: null | string (optional, immutable to clients; null on create; size <= 64)
+//   unlockedProFeatures: list (required, immutable to clients; empty [] on create; size <= 5; unique closed allowlist of ProFeatureId)
+//   updatedAt: timestamp (required, == request.time)
+//
+// Access Matrix:
+// Collection users ->
+//   get: owner only (request.auth.uid == userId)
+//   list: denied (contains private PII email & billing/credit state)
+//   create: owner only with verified auth email, safe starter free-tier defaults (credits == 0, plan == 'free', billing == 'pack', no unlocked features), and server timestamp
+//   update: owner only; mutable client fields restricted strictly to name, credit decrements (credits <= resource.data.credits), and updatedAt == request.time; uid/email/plan/subscription/entitlement fields immutable
+//   delete: denied for clients (server Admin SDK only)
+// All other paths: denied by default.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function hasVerifiedAuthEmail(email) {
+      return 'email' in request.auth.token
+        && request.auth.token.email_verified == true
+        && email is string
+        && email.size() <= 320
+        && email == request.auth.token.email;
+    }
+
+    function isValidPlan(plan) {
+      return plan is string
+        && (plan == 'free' || plan == 'single' || plan == 'ep' || plan == 'pro' || plan == 'label');
+    }
+
+    function isValidBilling(billing) {
+      return billing is string
+        && (billing == 'monthly' || billing == 'pack');
+    }
+
+    function isValidRenewDate(data) {
+      return !('subscriptionRenewsAt' in data)
+        || data.subscriptionRenewsAt == null
+        || (data.subscriptionRenewsAt is string && data.subscriptionRenewsAt.size() <= 64);
+    }
+
+    function isValidUnlockedFeatures(features) {
+      return features is list
+        && features.size() <= 5
+        && features.toSet().size() == features.size()
+        && features.hasOnly([
+          'ai_stem_separation',
+          'smart_reference_match',
+          'curated_reference_library',
+          'stem_bus_processing',
+          'album_sequencer'
+        ]);
+    }
+
+    function isValidUser(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'email',
+          'name',
+          'credits',
+          'plan',
+          'subscriptionBilling',
+          'unlockedProFeatures',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'email',
+          'name',
+          'credits',
+          'plan',
+          'subscriptionBilling',
+          'subscriptionRenewsAt',
+          'unlockedProFeatures',
+          'updatedAt'
+        ])
+        && data.uid is string
+        && data.uid == userId
+        && data.uid.size() > 0
+        && data.uid.size() <= 128
+        && hasVerifiedAuthEmail(data.email)
+        && data.name is string
+        && data.name.size() > 0
+        && data.name.size() <= 100
+        && data.credits is int
+        && data.credits >= 0
+        && data.credits <= 100000
+        && isValidPlan(data.plan)
+        && isValidBilling(data.subscriptionBilling)
+        && isValidRenewDate(data)
+        && isValidUnlockedFeatures(data.unlockedProFeatures)
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isStarterDefaultCreate(data) {
+      return data.credits == 0
+        && data.plan == 'free'
+        && data.subscriptionBilling == 'pack'
+        && (!('subscriptionRenewsAt' in data) || data.subscriptionRenewsAt == null)
+        && data.unlockedProFeatures.size() == 0;
+    }
+
+    function areEntitlementFieldsImmutable(userId) {
+      return resource.data.get('uid', userId) == userId
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+          'uid',
+          'email',
+          'plan',
+          'subscriptionBilling',
+          'subscriptionRenewsAt',
+          'unlockedProFeatures'
+        ])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'name',
+          'credits',
+          'updatedAt'
+        ])
+        && request.resource.data.credits <= resource.data.get('credits', 0);
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId);
+      allow list: if false;
+      allow create: if isOwner(userId)
+        && isValidUser(request.resource.data, userId)
+        && isStarterDefaultCreate(request.resource.data);
+      allow update: if isOwner(userId)
+        && isValidUser(request.resource.data, userId)
+        && areEntitlementFieldsImmutable(userId);
+      allow delete: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

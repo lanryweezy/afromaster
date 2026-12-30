@@ -1,258 +1,273 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { useAppContext } from '../contexts/AppContext';
 import { AppPage } from '../types';
-import { IconMusicNote, IconLogout, IconMenu, IconX, IconUser, IconSettings, IconCreditCard } from '../constants';
-import ThemeSwitcher from './ThemeSwitcher';
-import LanguageSwitcher from './LanguageSwitcher';
+import { IconWaveform, IconMenu, IconX, IconLogout } from '../constants';
+import Button from './Button';
 
-const UserMenu: React.FC = () => {
-    const { user, setIsAuthenticated, setUser, setCurrentPage } = useAppContext();
-    const [isOpen, setIsOpen] = useState(false);
-    const dropdownRef = useRef<HTMLDivElement>(null);
-
-    const handleLogout = () => {
-        setIsAuthenticated(false);
-        setUser(null);
-        setCurrentPage(AppPage.LANDING);
-        setIsOpen(false);
-    };
-
-    useEffect(() => {
-        const handleClickOutside = (event: MouseEvent) => {
-            if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
-                setIsOpen(false);
-            }
-        };
-        document.addEventListener('mousedown', handleClickOutside);
-        return () => {
-            document.removeEventListener('mousedown', handleClickOutside);
-        };
-    }, []);
-
-    if (!user) return null;
-
-    return (
-        <div className="relative" ref={dropdownRef}>
-            <button onClick={() => setIsOpen(!isOpen)} className="flex items-center space-x-2">
-                <img src={user.avatarUrl} alt={user.name} className="w-8 h-8 rounded-full border-2 border-slate-700 hover:border-primary-focus transition-colors" />
-            </button>
-            {isOpen && (
-                <div className="absolute top-full right-0 mt-2 w-48 bg-slate-800/80 backdrop-blur-lg border border-slate-700 rounded-lg shadow-2xl z-50 animate-fadeIn p-2">
-                     <div className="px-3 py-2 border-b border-slate-700">
-                        <p className="text-sm font-semibold text-white truncate">{user.name}</p>
-                        <p className="text-xs text-slate-400">Logged In</p>
-                    </div>
-                    <button
-                        onClick={handleLogout}
-                        className="w-full text-left px-3 py-2 text-sm rounded-md flex items-center space-x-3 text-slate-300 hover:bg-red-500/20 hover:text-red-400 transition-colors mt-1"
-                    >
-                        <IconLogout className="w-4 h-4" />
-                        <span>Logout</span>
-                    </button>
-                </div>
-            )}
-        </div>
-    );
-};
-
+const WEBSITE_LINKS: Array<{ label: string; targetId?: string; isBlog?: boolean }> = [
+  { label: 'Demo', targetId: 'demo' },
+  { label: 'How it works', targetId: 'how-it-works' },
+  { label: 'Pricing', targetId: 'pricing' },
+  { label: 'Blog', isBlog: true },
+];
 
 const Header: React.FC = () => {
-  const { setCurrentPage, isAuthenticated, user, currentPage } = useAppContext();
-  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
-  const [isScrolled, setIsScrolled] = useState(false);
+  const {
+    setCurrentPage,
+    openBlog,
+    isAuthenticated,
+    user,
+    userTier,
+    credits,
+    signOut,
+    currentPage,
+    projectTracks,
+  } = useAppContext();
+  const [mobileOpen, setMobileOpen] = useState(false);
 
-  // Handle scroll effects
-  useEffect(() => {
-    const handleScroll = () => {
-      setIsScrolled(window.scrollY > 20);
-    };
-
-    window.addEventListener('scroll', handleScroll);
-    return () => window.removeEventListener('scroll', handleScroll);
-  }, []);
-
-  const handleLogout = async () => {
-    try {
-      await signOut(auth);
-      setCurrentPage(AppPage.LANDING);
-      setIsMobileMenuOpen(false);
-    } catch (error) {
-      console.error('Logout error:', error);
-    }
-  };
+  const isWebsiteView =
+    currentPage === AppPage.LANDING ||
+    currentPage === AppPage.BLOG ||
+    currentPage === AppPage.LEGAL;
 
   const navigate = (page: AppPage) => {
     setCurrentPage(page);
-    setIsMobileMenuOpen(false);
+    setMobileOpen(false);
   };
 
-  const navItems = [
-    { label: 'Home', page: AppPage.LANDING },
-    { label: 'Master Track', page: AppPage.UPLOAD },
-    ...(isAuthenticated ? [
-      { label: 'Dashboard', page: AppPage.DASHBOARD },
-      { label: 'Credits', page: AppPage.BUY_CREDITS }
-    ] : [
-      { label: 'Sign In', page: AppPage.AUTH }
-    ])
+  const handleWebsiteLink = (item: { label: string; targetId?: string; isBlog?: boolean }) => {
+    setMobileOpen(false);
+    if (item.isBlog) {
+      if (openBlog) {
+        openBlog();
+      } else {
+        setCurrentPage(AppPage.BLOG);
+      }
+      return;
+    }
+    if (!item.targetId) return;
+    const scrollCleanly = (id: string) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      const top = el.getBoundingClientRect().top + window.scrollY - 64;
+      window.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+    };
+    if (currentPage !== AppPage.LANDING) {
+      setCurrentPage(AppPage.LANDING);
+      setTimeout(() => scrollCleanly(item.targetId!), 160);
+      return;
+    }
+    scrollCleanly(item.targetId);
+  };
+
+  const appNavItems: Array<{ label: string; page: AppPage; activePages: AppPage[] }> = [
+    {
+      label: 'Studio',
+      page: projectTracks.length > 0 ? AppPage.SETTINGS : AppPage.UPLOAD,
+      activePages: [AppPage.UPLOAD, AppPage.SETTINGS, AppPage.PROCESSING, AppPage.PREVIEW, AppPage.DOWNLOAD],
+    },
+    { label: 'Library', page: AppPage.DASHBOARD, activePages: [AppPage.DASHBOARD] },
+    { label: 'Credits', page: AppPage.BUY_CREDITS, activePages: [AppPage.BUY_CREDITS] },
   ];
 
   return (
-    <header className={`navbar transition-all duration-300 ${isScrolled ? 'bg-studio-dark/95 border-gray-700' : 'bg-transparent border-transparent'}`}>
-      <div className="container mx-auto px-4">
-        <div className="flex justify-between items-center h-16">
-          {/* Logo & Brand */}
-          <div 
-            className="flex items-center space-x-3 cursor-pointer group"
-            onClick={() => navigate(AppPage.LANDING)}
-          >
-            <div className="relative">
-              <div className="w-10 h-10 bg-gradient-hero rounded-full flex items-center justify-center transition-all duration-300 group-hover:scale-110 group-hover:rotate-12">
-                <IconMusicNote className="w-6 h-6 text-white" />
-              </div>
-              <div className="absolute -inset-1 bg-gradient-hero rounded-full opacity-20 group-hover:opacity-40 transition-opacity duration-300 animate-pulse-glow"></div>
-            </div>
-            <h1 className="navbar-brand text-2xl font-black">
-              Afromaster
-            </h1>
+    <header className="sticky top-0 z-40 bg-canvas/92 backdrop-blur-md border-b border-hairline">
+      <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+        {/* Brand */}
+        <button
+          onClick={() => navigate(AppPage.LANDING)}
+          className="flex items-center gap-2.5 text-left group cursor-pointer focus:outline-none"
+          aria-label="Afromaster Home"
+        >
+          <div className="w-8 h-8 rounded-md bg-[#141413] flex items-center justify-center text-[#f6f4ef]">
+            <IconWaveform className="w-5 h-5" />
           </div>
+          <span className="font-heading font-bold text-[17px] tracking-tight text-[#141413]">
+            Afromaster
+          </span>
+        </button>
 
-          {/* Desktop Navigation */}
-          <nav className="hidden md:flex items-center space-x-1">
-            {navItems.map((item) => (
-              <button
-                key={item.label}
-                onClick={() => navigate(item.page)}
-                className={`nav-link px-4 py-2 rounded-lg transition-all duration-300 ${
-                  currentPage === item.page 
-                    ? 'active bg-glass-bg text-white' 
-                    : 'text-gray-300 hover:text-white hover:bg-glass-bg'
-                }`}
-              >
-                {item.label}
-              </button>
-            ))}
-          </nav>
-
-          {/* Desktop User Menu & Actions */}
-          <div className="hidden md:flex items-center space-x-4">
-            <ThemeSwitcher />
-            
-            {isAuthenticated ? (
-              <div className="flex items-center space-x-3">
-                {/* User Avatar & Info */}
-                <div className="flex items-center space-x-2 bg-glass-bg backdrop-filter backdrop-blur-lg px-3 py-2 rounded-lg border border-glass-border">
-                  <div className="w-8 h-8 bg-gradient-hero rounded-full flex items-center justify-center">
-                    <IconUser className="w-4 h-4 text-white" />
-                  </div>
-                  <span className="text-sm text-white font-medium">
-                    {user?.displayName?.split(' ')[0] || user?.email?.split('@')[0] || 'User'}
-                  </span>
-                </div>
-
-                {/* Action Buttons */}
+        {/* Desktop Nav: Website links on Landing & Blog, Studio links inside App */}
+        {isWebsiteView ? (
+          <nav className="hidden md:flex items-center gap-1" aria-label="Website Navigation">
+            {WEBSITE_LINKS.map((item) => {
+              const isActive = Boolean(item.isBlog && currentPage === AppPage.BLOG);
+              return (
                 <button
-                  onClick={() => navigate(AppPage.DASHBOARD)}
-                  className="btn btn-ghost btn-sm"
-                  title="Dashboard"
+                  key={item.label}
+                  type="button"
+                  onClick={() => handleWebsiteLink(item)}
+                  className={`relative px-3.5 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+                    isActive
+                      ? 'text-[#141413] bg-surface'
+                      : 'text-stone-600 hover:text-[#141413] hover:bg-surface/70'
+                  }`}
                 >
-                  <IconSettings className="w-4 h-4" />
+                  {item.label}
+                  {isActive && (
+                    <span className="absolute left-3.5 right-3.5 -bottom-[13px] h-[2px] bg-[#141413]" />
+                  )}
                 </button>
-
+              );
+            })}
+          </nav>
+        ) : (
+          <nav className="hidden md:flex items-center gap-1" aria-label="Studio Navigation">
+            {appNavItems.map((item) => {
+              const isActive = item.activePages.includes(currentPage);
+              return (
                 <button
-                  onClick={handleLogout}
-                  className="btn btn-ghost btn-sm text-gray-400 hover:text-red-400"
-                  title="Logout"
+                  key={item.label}
+                  type="button"
+                  onClick={() => navigate(item.page)}
+                  className={`relative px-3.5 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+                    isActive
+                      ? 'text-[#141413] bg-surface'
+                      : 'text-stone-600 hover:text-[#141413] hover:bg-surface/60'
+                  }`}
+                >
+                  {item.label}
+                  {isActive && (
+                    <span className="absolute left-3.5 right-3.5 -bottom-[13px] h-[2px] bg-[#141413]" />
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+        )}
+
+        {/* Desktop Actions: Credits only shown when signed in inside Studio */}
+        <div className="hidden md:flex items-center gap-2.5">
+          {isAuthenticated && user ? (
+            <>
+              {!isWebsiteView && userTier && userTier !== 'free' && (
+                <span className="px-2 py-0.5 rounded bg-surface border border-hairline text-[10px] font-mono uppercase tracking-wider font-semibold text-[#141413]">
+                  {userTier === 'label' ? 'LABEL' : userTier === 'pro' ? 'PRO' : 'EP'}
+                </span>
+              )}
+              {!isWebsiteView && (
+                <button
+                  onClick={() => navigate(AppPage.BUY_CREDITS)}
+                  className="px-3 py-1.5 rounded-lg bg-white border border-hairline text-xs font-mono tabular-nums text-[#141413] hover:border-[#141413] transition-colors cursor-pointer flex items-center gap-1.5"
+                  title="Available mastering credits"
+                >
+                  <span>
+                    {credits} {credits === 1 ? 'credit' : 'credits'}
+                  </span>
+                </button>
+              )}
+              {isWebsiteView && (
+                <Button variant="primary" size="sm" onClick={() => navigate(AppPage.UPLOAD)}>
+                  Open Studio
+                </Button>
+              )}
+              <div className="flex items-center gap-2 pl-1">
+                {user.avatarUrl ? (
+                  <img
+                    src={user.avatarUrl}
+                    alt={user.name}
+                    referrerPolicy="no-referrer"
+                    className="w-7 h-7 rounded-full border border-hairline object-cover shrink-0"
+                  />
+                ) : (
+                  <div className="w-7 h-7 rounded-full bg-surface border border-hairline text-[11px] font-mono font-semibold text-[#141413] flex items-center justify-center shrink-0">
+                    {(user.name || 'A').charAt(0).toUpperCase()}
+                  </div>
+                )}
+                <span className="text-sm text-[#141413] max-w-[140px] truncate">{user.name}</span>
+                <button
+                  onClick={signOut}
+                  className="p-2 rounded-lg text-stone-500 hover:text-red-600 hover:bg-surface transition-colors cursor-pointer"
+                  aria-label="Sign out"
+                  title="Sign out"
                 >
                   <IconLogout className="w-4 h-4" />
                 </button>
               </div>
-            ) : (
-              <div className="flex items-center space-x-3">
-                <button
-                  onClick={() => navigate(AppPage.AUTH)}
-                  className="btn btn-ghost"
-                >
-                  Sign In
-                </button>
-                <button
-                  onClick={() => navigate(AppPage.UPLOAD)}
-                  className="btn btn-primary"
-                >
-                  Try Free
-                </button>
-              </div>
-            )}
-          </div>
-
-          {/* Mobile Menu Button */}
-          <button
-            onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
-            className="md:hidden btn btn-ghost btn-sm"
-            aria-label="Toggle mobile menu"
-          >
-            {isMobileMenuOpen ? (
-              <IconX className="w-6 h-6" />
-            ) : (
-              <IconMenu className="w-6 h-6" />
-            )}
-          </button>
+            </>
+          ) : (
+            <>
+              <Button variant="ghost" size="sm" onClick={() => navigate(AppPage.AUTH)}>
+                Sign In
+              </Button>
+              <Button variant="primary" size="sm" onClick={() => navigate(AppPage.UPLOAD)}>
+                Open Studio
+              </Button>
+            </>
+          )}
         </div>
 
-        {/* Mobile Navigation Menu */}
-        {isMobileMenuOpen && (
-          <div className="md:hidden absolute top-full left-0 right-0 bg-studio-dark/95 backdrop-filter backdrop-blur-xl border-t border-gray-700 animate-slide-in-down">
-            <div className="container mx-auto px-4 py-6">
-              <nav className="space-y-4">
-                {navItems.map((item) => (
-                  <button
-                    key={item.label}
-                    onClick={() => navigate(item.page)}
-                    className={`w-full text-left px-4 py-3 rounded-lg transition-all duration-300 ${
-                      currentPage === item.page 
-                        ? 'bg-gradient-hero text-white font-semibold' 
-                        : 'text-gray-300 hover:text-white hover:bg-glass-bg'
-                    }`}
-                  >
-                    {item.label}
-                  </button>
-                ))}
-                
-                {isAuthenticated && (
-                  <>
-                    <hr className="border-gray-700 my-4" />
-                    
-                    {/* Mobile User Info */}
-                    <div className="flex items-center space-x-3 px-4 py-2">
-                      <div className="w-10 h-10 bg-gradient-hero rounded-full flex items-center justify-center">
-                        <IconUser className="w-5 h-5 text-white" />
-                      </div>
-                      <div>
-                        <div className="text-white font-medium">
-                          {user?.displayName || 'User'}
-                        </div>
-                        <div className="text-sm text-gray-400">
-                          {user?.email}
-                        </div>
-                      </div>
-                    </div>
-                    
-                    <button
-                      onClick={handleLogout}
-                      className="w-full text-left px-4 py-3 text-red-400 hover:text-red-300 hover:bg-red-900/20 rounded-lg transition-all duration-300"
-                    >
-                      <div className="flex items-center space-x-3">
-                        <IconLogout className="w-5 h-5" />
-                        <span>Sign Out</span>
-                      </div>
-                    </button>
-                  </>
-                )}
-              </nav>
-            </div>
-          </div>
-        )}
+        {/* Mobile menu trigger */}
+        <button
+          onClick={() => setMobileOpen((v) => !v)}
+          className="md:hidden p-2 rounded-lg text-[#141413] hover:bg-surface cursor-pointer"
+          aria-label="Toggle navigation menu"
+        >
+          {mobileOpen ? <IconX className="w-5 h-5" /> : <IconMenu className="w-5 h-5" />}
+        </button>
       </div>
+
+      {/* Mobile Drawer */}
+      {mobileOpen && (
+        <div className="md:hidden border-t border-hairline bg-white px-4 py-4 space-y-1.5 shadow-lg">
+          {isWebsiteView
+            ? WEBSITE_LINKS.map((item) => (
+                <button
+                  key={item.label}
+                  type="button"
+                  onClick={() => handleWebsiteLink(item)}
+                  className={`w-full text-left px-3.5 py-2.5 rounded-lg text-sm font-medium ${
+                    item.isBlog && currentPage === AppPage.BLOG
+                      ? 'bg-surface text-[#141413]'
+                      : 'text-stone-700 hover:text-[#141413] hover:bg-surface'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              ))
+            : appNavItems.map((item) => (
+                <button
+                  key={item.label}
+                  type="button"
+                  onClick={() => navigate(item.page)}
+                  className={`w-full text-left px-3.5 py-2.5 rounded-lg text-sm font-medium ${
+                    item.activePages.includes(currentPage)
+                      ? 'bg-surface text-[#141413]'
+                      : 'text-stone-600 hover:text-[#141413]'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              ))}
+
+          <div className="pt-3 mt-2 border-t border-hairline flex items-center justify-between gap-2">
+            {isAuthenticated && user ? (
+              <>
+                <span className="text-sm text-[#141413] truncate">{user.name}</span>
+                <div className="flex items-center gap-2">
+                  {isWebsiteView && (
+                    <Button variant="primary" size="sm" onClick={() => navigate(AppPage.UPLOAD)}>
+                      Open Studio
+                    </Button>
+                  )}
+                  <Button variant="ghost" size="sm" onClick={signOut}>
+                    Sign Out
+                  </Button>
+                </div>
+              </>
+            ) : (
+              <>
+                <Button variant="secondary" size="sm" className="flex-1" onClick={() => navigate(AppPage.AUTH)}>
+                  Sign In
+                </Button>
+                <Button variant="primary" size="sm" className="flex-1" onClick={() => navigate(AppPage.UPLOAD)}>
+                  Open Studio
+                </Button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
     </header>
   );
 };

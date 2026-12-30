@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://afromaster-studio-la3urceaka-ey.a.run.app/sitemap.xml

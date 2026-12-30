@@ -4,54 +4,57 @@ interface SliderProps {
   label: string;
   min: number;
   max: number;
-  step: number;
+  step?: number;
   value: number;
   onChange: (event: React.ChangeEvent<HTMLInputElement>) => void;
   name: string;
   id?: string;
   unit?: string;
+  formatValue?: (value: number) => string;
 }
 
-const Slider: React.FC<SliderProps> = ({ label, min, max, step, value, onChange, name, id, unit }) => {
-  const percentage = ((value - min) / (max - min)) * 100;
+const Slider: React.FC<SliderProps> = ({
+  label,
+  min,
+  max,
+  step = 1,
+  value,
+  onChange,
+  name,
+  id,
+  unit = '',
+  formatValue,
+}) => {
+  const inputId = id || name;
+  const formatted = formatValue
+    ? formatValue(value)
+    : `${step < 1 ? value.toFixed(1) : Math.round(value)}${unit}`;
 
   return (
-    <div className="w-full group">
-      <label htmlFor={id || name} className="flex justify-between items-center text-sm font-medium text-slate-400 mb-3 group-hover:text-primary transition-colors">
-        <span>{label}</span>
-        <span className="text-xs font-bold text-white bg-slate-800 px-2 py-1 rounded-md min-w-[3rem] text-center border border-slate-700">
-          {value.toFixed(unit === 'dB' ? 1 : 0)}{unit}
+    <div className="w-full">
+      <div className="flex justify-between items-center mb-1.5">
+        {label ? (
+          <label htmlFor={inputId} className="text-xs font-medium text-stone-700">
+            {label}
+          </label>
+        ) : (
+          <span />
+        )}
+        <span className="text-xs font-mono tabular-nums text-[#141413] bg-surface px-2 py-0.5 rounded border border-hairline">
+          {formatted}
         </span>
-      </label>
-      <div className="relative flex items-center h-6">
-        {/* Track */}
-        <div className="absolute w-full h-2 rounded-full bg-slate-800 border border-slate-700/50 overflow-hidden">
-             {/* Fill */}
-            <div 
-            className="absolute top-0 left-0 h-full bg-gradient-to-r from-primary to-secondary transition-all duration-100 ease-out"
-            style={{ width: `${percentage}%` }}
-            ></div>
-        </div>
-        
-        {/* Thumb (Input) */}
-        <input
-          type="range"
-          min={min}
-          max={max}
-          step={step}
-          value={value}
-          onChange={onChange}
-          name={name}
-          id={id || name}
-          className="absolute w-full h-full opacity-0 cursor-pointer z-10"
-        />
-        
-        {/* Visual Thumb (Follows percentage) */}
-         <div 
-            className="absolute h-5 w-5 bg-white rounded-full shadow-lg border-2 border-primary pointer-events-none transition-all duration-100 ease-out transform -translate-x-1/2 group-hover:scale-110"
-            style={{ left: `${percentage}%` }}
-         ></div>
       </div>
+      <input
+        type="range"
+        id={inputId}
+        name={name}
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        onChange={onChange}
+        className="w-full studio-slider"
+      />
     </div>
   );
 };

@@ -1,232 +1,710 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useAppContext } from '../contexts/AppContext';
-import { AppPage, MasteringVariation } from '../types';
+import { AlbumTrackSequence, AppPage, AudioAnalysis, ProFeatureId } from '../types';
 import Button from '../components/Button';
-import { IconPlay, IconPause, IconCog, IconCheckCircle, IconSparkles, IconMusicNote } from '../constants';
-import LoadingSpinner from '../components/LoadingSpinner';
 import WaveformCanvas from '../components/WaveformCanvas';
-import SpectrumAnalyzer from '../components/SpectrumAnalyzer';
-import { useTranslation } from 'react-i18next';
+import AlbumSequencer from '../components/AlbumSequencer';
+import ProFeatureGateModal from '../components/ProFeatureGateModal';
+import {
+  DEFAULT_TRACK_SEQUENCE,
+  renderTransitionPreviewBuffer,
+} from '../services/albumSequencerService';
+import {
+  AuditionMonitorChain,
+  MonitorEmulationId,
+  StreamingPlatformId,
+  computePlatformNormalization,
+} from '../services/auditionMonitoringService';
+import {
+  IconPlay,
+  IconPause,
+  IconArrowLeft,
+  IconArrowRight,
+  IconCheckCircle,
+  IconVolumeUp,
+} from '../constants';
+
+type SimpleCheckId = 'normal' | 'spotify' | 'phone' | 'club';
+
+const LISTENING_CHECKS: Array<{
+  id: SimpleCheckId;
+  label: string;
+  platform: StreamingPlatformId;
+  monitor: MonitorEmulationId;
+}> = [
+  { id: 'normal', label: 'Normal', platform: 'bypass', monitor: 'studio' },
+  { id: 'spotify', label: 'Spotify', platform: 'spotify', monitor: 'studio' },
+  { id: 'phone', label: 'Phone', platform: 'bypass', monitor: 'phone' },
+  { id: 'club', label: 'Club', platform: 'club_pa', monitor: 'club_mono' },
+];
+
+const formatTime = (sec: number): string => {
+  if (!isFinite(sec) || sec < 0) return '0:00';
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  return `${m}:${s < 10 ? '0' : ''}${s}`;
+};
 
 const PreviewAndComparePage: React.FC = () => {
-  const { 
-    setCurrentPage, 
+  const {
+    setCurrentPage,
     projectTracks,
-    masteredTrackInfo, 
-    masteringSettings, 
+    setProjectTracks,
+    leadTrackId,
     masteringVariations,
     activeVariationId,
     setActiveVariationId,
+    hasProAccess,
   } = useAppContext();
-  const { t } = useTranslation();
 
-  const [activeTrackId, setActiveTrackId] = useState<string>(projectTracks[0]?.id || '');
-  const [isReady, setIsReady] = useState(false);
-  const [isActuallyPlaying, setActuallyPlaying] = useState(false);
-  
+  const [activeTrackId, setActiveTrackId] = useState<string>(
+    leadTrackId || projectTracks[0]?.id || ''
+  );
+  const [auditionMode, setAuditionMode] = useState<'master' | 'original'>('master');
+  const [matchVolume, setMatchVolume] = useState(false);
+  const [checkId, setCheckId] = useState<SimpleCheckId>('normal');
+
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [outputVolume, setOutputVolume] = useState(0.95);
+  const [auditioningTransitionIdx, setAuditioningTransitionIdx] = useState<number | null>(null);
+  const [gatedFeature, setGatedFeature] = useState<ProFeatureId | null>(null);
+
   const audioCtxRef = useRef<AudioContext | null>(null);
   const sourceNodeRef = useRef<AudioBufferSourceNode | null>(null);
   const gainNodeRef = useRef<GainNode | null>(null);
-  const isPlayingRef = useRef(false);
-  const startTimeRef = useRef(0);
+  const monitorChainRef = useRef<AuditionMonitorChain | null>(null);
+  const offsetRef = useRef(0);
   const startedAtRef = useRef(0);
+  const rafRef = useRef(0);
+  const isPlayingRef = useRef(false);
+
+  const activeCheck =
+    LISTENING_CHECKS.find((c) => c.id === checkId) || LISTENING_CHECKS[0];
 
   useEffect(() => {
-      const initAudio = async () => {
-          if (projectTracks.length > 0 && masteringVariations.length > 0 && !audioCtxRef.current) {
-              const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
-              const ctx = new AudioContextClass();
-              audioCtxRef.current = ctx;
-              gainNodeRef.current = ctx.createGain();
-              gainNodeRef.current.connect(ctx.destination);
-              setIsReady(true);
-          }
-      };
-      initAudio();
-      return () => {
-          sourceNodeRef.current?.stop();
-          audioCtxRef.current?.close().catch(console.error);
-      };
-  }, [projectTracks, masteringVariations]);
-
-  const getBufferToPlay = () => {
-      const track = projectTracks.find(t => t.id === activeTrackId);
-      if (!track) return null;
-      
-      if (activeVariationId === 'original') return track.audioBuffer || null;
-      
-      const variation = masteringVariations.find(v => v.id === activeVariationId);
-      return variation?.projectBuffers?.[activeTrackId] || track.audioBuffer || null;
-  };
-
-  const playCurrentVersion = (offset = 0) => {
-      const audioCtx = audioCtxRef.current;
-      const gainNode = gainNodeRef.current;
-      const bufferToPlay = getBufferToPlay();
-      if (!bufferToPlay || !audioCtx || !gainNode) return;
-
-      if (audioCtx.state === 'suspended') audioCtx.resume();
-
-      if (sourceNodeRef.current) {
-          sourceNodeRef.current.onended = null;
-          sourceNodeRef.current.stop();
-      }
-
-      const source = audioCtx.createBufferSource();
-      source.buffer = bufferToPlay;
-      source.connect(gainNode);
-      
-      const limitedOffset = Math.max(0, offset % bufferToPlay.duration);
-      source.start(0, limitedOffset);
-
-      startedAtRef.current = audioCtx.currentTime - limitedOffset;
-      sourceNodeRef.current = source;
-      isPlayingRef.current = true;
-      setActuallyPlaying(true);
-      
-      source.onended = () => { if (isPlayingRef.current) handleStop(); };
-  };
-
-  const handleStop = () => {
-      if (sourceNodeRef.current) {
-          sourceNodeRef.current.onended = null;
-          sourceNodeRef.current.stop();
-          sourceNodeRef.current = null;
-      }
-      startTimeRef.current = 0;
-      startedAtRef.current = 0;
-      isPlayingRef.current = false;
-      setActuallyPlaying(false);
-  };
-  
-  const playPause = () => {
-      const audioCtx = audioCtxRef.current;
-      if (!audioCtx) return;
-      if (isPlayingRef.current) {
-          startTimeRef.current += audioCtx.currentTime - startedAtRef.current;
-          sourceNodeRef.current?.stop();
-          isPlayingRef.current = false;
-          setActuallyPlaying(false);
-      } else {
-          playCurrentVersion(startTimeRef.current);
-      }
-  };
-
-  useEffect(() => {
-    if (isPlayingRef.current && audioCtxRef.current) {
-      const newStartTime = startTimeRef.current + (audioCtxRef.current.currentTime - startedAtRef.current);
-      startTimeRef.current = newStartTime;
-      playCurrentVersion(newStartTime);
+    if (projectTracks.length === 0 || masteringVariations.length === 0) {
+      setCurrentPage(AppPage.UPLOAD);
+      return;
     }
-  }, [activeVariationId, activeTrackId]);
+    if (!projectTracks.some((t) => t.id === activeTrackId)) {
+      setActiveTrackId(projectTracks[0].id);
+    }
+  }, [projectTracks, masteringVariations, activeTrackId, setCurrentPage]);
 
-  if (!isReady) return <LoadingSpinner text="Synchronizing project buffers..." />;
+  useEffect(() => {
+    return () => {
+      cancelAnimationFrame(rafRef.current);
+      try {
+        sourceNodeRef.current?.stop();
+      } catch {}
+      monitorChainRef.current?.dispose();
+      monitorChainRef.current = null;
+      audioCtxRef.current?.close().catch(() => {});
+    };
+  }, []);
 
-  const currentBuffer = getBufferToPlay();
-  const activeTrack = projectTracks.find(t => t.id === activeTrackId);
+  const activeTrack = projectTracks.find((t) => t.id === activeTrackId) || projectTracks[0];
+  const selectedVariation =
+    masteringVariations.find((v) => v.id === activeVariationId) || masteringVariations[0];
+
+  const originalBuffer = activeTrack?.audioBuffer || null;
+  const masteredBuffer =
+    selectedVariation?.projectBuffers?.[activeTrack?.id || ''] ||
+    selectedVariation?.audioBuffer ||
+    null;
+
+  const originalAnalysis: AudioAnalysis | null = activeTrack?.analysis || null;
+  const masteredAnalysis: AudioAnalysis | null =
+    selectedVariation?.projectAnalyses?.[activeTrack?.id || ''] ||
+    selectedVariation?.analysis ||
+    null;
+
+  const activeBuffer = auditionMode === 'original' ? originalBuffer : masteredBuffer;
+
+  const computePlaybackGain = useCallback(
+    (
+      mode: 'master' | 'original',
+      match: boolean,
+      platform: StreamingPlatformId,
+      vol: number
+    ): number => {
+      let g = vol;
+      if (platform !== 'bypass') {
+        const norm = computePlatformNormalization(
+          platform,
+          mode === 'original' ? originalAnalysis : masteredAnalysis
+        );
+        g *= norm.linearGain;
+      } else if (match && mode === 'master' && originalAnalysis && masteredAnalysis) {
+        const diffDb = originalAnalysis.integratedLufs - masteredAnalysis.integratedLufs;
+        g *= Math.pow(10, Math.max(-24, Math.min(0, diffDb)) / 20);
+      }
+      return Math.max(0, Math.min(2.5, g));
+    },
+    [originalAnalysis, masteredAnalysis]
+  );
+
+  const ensureContext = useCallback(() => {
+    if (!audioCtxRef.current) {
+      const Ctx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const ctx = new Ctx();
+      const gain = ctx.createGain();
+      const monitor = new AuditionMonitorChain(ctx);
+      monitor.setMode(activeCheck.monitor);
+      gain.connect(monitor.input);
+      monitor.output.connect(ctx.destination);
+      audioCtxRef.current = ctx;
+      gainNodeRef.current = gain;
+      monitorChainRef.current = monitor;
+    }
+    return {
+      ctx: audioCtxRef.current!,
+      gain: gainNodeRef.current!,
+      monitor: monitorChainRef.current!,
+    };
+  }, [activeCheck.monitor]);
+
+  const stopPlayback = useCallback((resetPos = false) => {
+    cancelAnimationFrame(rafRef.current);
+    if (sourceNodeRef.current) {
+      sourceNodeRef.current.onended = null;
+      try {
+        sourceNodeRef.current.stop();
+      } catch {}
+      try {
+        sourceNodeRef.current.disconnect();
+      } catch {}
+      sourceNodeRef.current = null;
+    }
+    if (resetPos) {
+      offsetRef.current = 0;
+      setCurrentTime(0);
+    }
+    isPlayingRef.current = false;
+    setIsPlaying(false);
+  }, []);
+
+  const startBufferAt = useCallback(
+    (
+      buffer: AudioBuffer | null,
+      offsetSec: number,
+      mode: 'master' | 'original',
+      match: boolean,
+      platform: StreamingPlatformId,
+      resetTransition = true
+    ) => {
+      if (!buffer) return;
+      if (resetTransition) setAuditioningTransitionIdx(null);
+      const { ctx, gain } = ensureContext();
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
+
+      const now = ctx.currentTime;
+      const targetGain = computePlaybackGain(mode, match, platform, outputVolume);
+
+      if (sourceNodeRef.current) {
+        const oldSrc = sourceNodeRef.current;
+        oldSrc.onended = null;
+        // Brief 12ms fade-out prevents audible clicks/pops when toggling Original <-> Mastered
+        try {
+          gain.gain.cancelScheduledValues(now);
+          gain.gain.setValueAtTime(Math.max(0.0001, gain.gain.value), now);
+          gain.gain.linearRampToValueAtTime(0.0001, now + 0.012);
+          oldSrc.stop(now + 0.014);
+        } catch {
+          try {
+            oldSrc.stop();
+          } catch {}
+        }
+      }
+
+      const safeOffset = Math.max(0, Math.min(offsetSec, Math.max(0, buffer.duration - 0.05)));
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+
+      // Dedicated per-source envelope gain for clickless 12ms fade-in
+      const envGain = ctx.createGain();
+      envGain.gain.setValueAtTime(0.0001, now);
+      envGain.gain.linearRampToValueAtTime(1.0, now + 0.012);
+
+      gain.gain.cancelScheduledValues(now);
+      gain.gain.setValueAtTime(targetGain, now);
+
+      src.connect(envGain);
+      envGain.connect(gain);
+      src.start(now, safeOffset);
+
+      sourceNodeRef.current = src;
+      offsetRef.current = safeOffset;
+      startedAtRef.current = now;
+      isPlayingRef.current = true;
+      setIsPlaying(true);
+
+      src.onended = () => {
+        if (sourceNodeRef.current === src) {
+          cancelAnimationFrame(rafRef.current);
+          offsetRef.current = 0;
+          setCurrentTime(0);
+          isPlayingRef.current = false;
+          setIsPlaying(false);
+          sourceNodeRef.current = null;
+        }
+      };
+
+      const tick = () => {
+        if (!audioCtxRef.current || !sourceNodeRef.current) return;
+        const elapsed = audioCtxRef.current.currentTime - startedAtRef.current;
+        const pos = Math.min(buffer.duration, offsetRef.current + elapsed);
+        setCurrentTime(pos);
+        rafRef.current = requestAnimationFrame(tick);
+      };
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = requestAnimationFrame(tick);
+    },
+    [ensureContext, computePlaybackGain, outputVolume]
+  );
+
+  const getLivePosition = useCallback((): number => {
+    if (!isPlayingRef.current || !audioCtxRef.current) return offsetRef.current;
+    const elapsed = audioCtxRef.current.currentTime - startedAtRef.current;
+    return Math.min(activeBuffer?.duration || 0, offsetRef.current + elapsed);
+  }, [activeBuffer]);
+
+  // Gapless switch when changing Original/Mastered or Variation while playing
+  useEffect(() => {
+    if (!isPlayingRef.current || !activeBuffer) return;
+    const pos = getLivePosition();
+    startBufferAt(activeBuffer, pos, auditionMode, matchVolume, activeCheck.platform);
+  }, [auditionMode, activeVariationId, activeTrackId]);
+
+  // Live gain adjustment when changing volume, Match Volume, or Listening Check
+  useEffect(() => {
+    if (!audioCtxRef.current || !gainNodeRef.current) return;
+    gainNodeRef.current.gain.setTargetAtTime(
+      computePlaybackGain(auditionMode, matchVolume, activeCheck.platform, outputVolume),
+      audioCtxRef.current.currentTime,
+      0.02
+    );
+  }, [outputVolume, matchVolume, auditionMode, activeCheck.platform, computePlaybackGain]);
+
+  useEffect(() => {
+    if (monitorChainRef.current) {
+      monitorChainRef.current.setMode(activeCheck.monitor);
+    }
+  }, [activeCheck.monitor]);
+
+  const handlePlayPause = useCallback(() => {
+    if (isPlayingRef.current) {
+      offsetRef.current = getLivePosition();
+      stopPlayback(false);
+    } else {
+      startBufferAt(
+        activeBuffer,
+        offsetRef.current,
+        auditionMode,
+        matchVolume,
+        activeCheck.platform
+      );
+    }
+  }, [
+    activeBuffer,
+    auditionMode,
+    matchVolume,
+    activeCheck.platform,
+    getLivePosition,
+    stopPlayback,
+    startBufferAt,
+  ]);
+
+  const handleSeek = useCallback(
+    (ratio: number) => {
+      if (!activeBuffer) return;
+      const targetSec = Math.max(0, Math.min(activeBuffer.duration, ratio * activeBuffer.duration));
+      offsetRef.current = targetSec;
+      setCurrentTime(targetSec);
+      if (isPlayingRef.current) {
+        startBufferAt(activeBuffer, targetSec, auditionMode, matchVolume, activeCheck.platform);
+      }
+    },
+    [activeBuffer, auditionMode, matchVolume, activeCheck.platform, startBufferAt]
+  );
+
+  // Keep helpful keyboard shortcuts working quietly in the background (no visible legend bar)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      if (e.code === 'Space') {
+        e.preventDefault();
+        handlePlayPause();
+      } else if (e.key === 'b' || e.key === 'B') {
+        e.preventDefault();
+        setAuditionMode((prev) => (prev === 'master' ? 'original' : 'master'));
+      } else if (e.key === 'm' || e.key === 'M') {
+        e.preventDefault();
+        setCheckId('normal');
+        setMatchVolume((prev) => !prev);
+      } else if (e.key === '1' && masteringVariations[0]) {
+        setAuditionMode('master');
+        setActiveVariationId(masteringVariations[0].id);
+      } else if (e.key === '2' && masteringVariations[1]) {
+        setAuditionMode('master');
+        setActiveVariationId(masteringVariations[1].id);
+      } else if (e.key === '3' && masteringVariations[2]) {
+        setAuditionMode('master');
+        setActiveVariationId(masteringVariations[2].id);
+      } else if (e.key === 'ArrowLeft' && activeBuffer) {
+        e.preventDefault();
+        const nextSec = Math.max(0, getLivePosition() - 5);
+        handleSeek(nextSec / Math.max(0.01, activeBuffer.duration));
+      } else if (e.key === 'ArrowRight' && activeBuffer) {
+        e.preventDefault();
+        const nextSec = Math.min(activeBuffer.duration, getLivePosition() + 5);
+        handleSeek(nextSec / Math.max(0.01, activeBuffer.duration));
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    handlePlayPause,
+    handleSeek,
+    getLivePosition,
+    activeBuffer,
+    masteringVariations,
+    setActiveVariationId,
+  ]);
+
+  if (!activeTrack || !selectedVariation) return null;
+
+  const duration = activeBuffer?.duration || activeTrack.duration || 1;
+  const progress = Math.max(0, Math.min(1, currentTime / Math.max(0.01, duration)));
 
   return (
-    <div className="max-w-6xl mx-auto p-6 md:p-8 animate-fadeIn">
-      <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center mb-10 gap-6">
-          <div>
-            <h2 className="text-3xl font-heading font-bold text-white mb-2">Consistency Preview</h2>
-            <p className="text-slate-400">Audition the <span className="text-indigo-400 font-bold">Sonic Fingerprint</span> across your entire album.</p>
+    <div className="max-w-4xl mx-auto">
+      {/* Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
+        <div>
+          <div className="inline-flex items-center gap-1.5 text-xs font-mono text-emerald-700 mb-1">
+            <IconCheckCircle className="w-4 h-4" />
+            Ready for Spotify &amp; Apple Music
           </div>
-          <div className="flex items-center gap-4">
-              <button onClick={playPause} className="w-16 h-16 rounded-full bg-primary flex items-center justify-center text-white hover:scale-105 transition-all shadow-xl shadow-primary/20">
-                {isActuallyPlaying ? <IconPause className="w-8 h-8"/> : <IconPlay className="w-8 h-8"/>}
+          <h1 className="text-2xl sm:text-3xl font-heading font-bold text-[#141413]">
+            Listen &amp; pick your favorite
+          </h1>
+        </div>
+
+        <div className="flex items-center gap-2.5 self-start sm:self-auto">
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              stopPlayback(true);
+              setCurrentPage(AppPage.SETTINGS);
+            }}
+            leftIcon={<IconArrowLeft className="w-4 h-4" />}
+          >
+            Back
+          </Button>
+          <Button
+            variant="primary"
+            size="md"
+            onClick={() => {
+              stopPlayback(false);
+              setCurrentPage(AppPage.DOWNLOAD);
+            }}
+            rightIcon={<IconArrowRight className="w-4 h-4" />}
+          >
+            Download Master
+          </Button>
+        </div>
+      </div>
+
+      {/* 3 Mastered Versions Picker */}
+      <div className="grid sm:grid-cols-3 gap-3 mb-5">
+        {masteringVariations.map((variation) => {
+          const isSelected = variation.id === selectedVariation.id;
+          return (
+            <button
+              key={variation.id}
+              type="button"
+              onClick={() => {
+                setActiveVariationId(variation.id);
+                setAuditionMode('master');
+              }}
+              className={`p-4 rounded-xl border text-left transition-all cursor-pointer ${
+                isSelected
+                  ? 'bg-[#141413] border-[#141413] text-white shadow-sm'
+                  : 'bg-white border-hairline text-[#141413] hover:border-[#141413]'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <span className={`text-sm font-semibold ${isSelected ? 'text-white' : 'text-[#141413]'}`}>
+                  {variation.name}
+                </span>
+                {isSelected && (
+                  <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-primary text-white">
+                    Selected
+                  </span>
+                )}
+              </div>
+              <p className={`text-xs leading-snug ${isSelected ? 'text-stone-300' : 'text-stone-500'}`}>
+                {variation.description}
+              </p>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Clean Waveform Player Card */}
+      <div className="studio-panel rounded-2xl p-5 sm:p-6 space-y-5 mb-6">
+        {/* Transport + Original/Mastered + Match Volume */}
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={handlePlayPause}
+              className="w-12 h-12 rounded-full bg-[#141413] hover:bg-primary text-white flex items-center justify-center transition-colors cursor-pointer shrink-0"
+              aria-label={isPlaying ? 'Pause playback' : 'Play playback'}
+            >
+              {isPlaying ? <IconPause className="w-5 h-5" /> : <IconPlay className="w-5 h-5 ml-0.5" />}
+            </button>
+            <div className="min-w-0">
+              <p className="text-sm font-semibold text-[#141413] truncate max-w-[200px] sm:max-w-xs">
+                {activeTrack.name}
+              </p>
+              <p className="text-xs font-mono tabular-nums text-stone-500">
+                {formatTime(currentTime)} / {formatTime(duration)} ·{' '}
+                <span className={auditionMode === 'master' ? 'text-primary font-medium' : 'text-stone-700'}>
+                  {auditionMode === 'master' ? selectedVariation.name : 'Original'}
+                </span>
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex rounded-lg bg-surface p-1 border border-hairline">
+              <button
+                type="button"
+                onClick={() => setAuditionMode('original')}
+                className={`px-3.5 py-1.5 rounded-md text-xs font-medium cursor-pointer transition-colors ${
+                  auditionMode === 'original'
+                    ? 'bg-[#141413] text-white'
+                    : 'text-stone-600 hover:text-[#141413]'
+                }`}
+              >
+                Original
               </button>
+              <button
+                type="button"
+                onClick={() => setAuditionMode('master')}
+                className={`px-3.5 py-1.5 rounded-md text-xs font-medium cursor-pointer transition-colors ${
+                  auditionMode === 'master'
+                    ? 'bg-primary text-white'
+                    : 'text-stone-600 hover:text-[#141413]'
+                }`}
+              >
+                Mastered
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setCheckId('normal');
+                setMatchVolume((v) => !v);
+              }}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium border cursor-pointer transition-colors ${
+                matchVolume && checkId === 'normal'
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  : 'bg-surface border-hairline text-stone-600 hover:text-[#141413]'
+              }`}
+            >
+              Match Volume
+            </button>
+
+            <div className="hidden sm:flex items-center gap-1.5 pl-1">
+              <IconVolumeUp className="w-4 h-4 text-stone-400" />
+              <input
+                type="range"
+                aria-label="Volume"
+                min={0}
+                max={1}
+                step={0.01}
+                value={outputVolume}
+                onChange={(e) => setOutputVolume(parseFloat(e.target.value))}
+                className="w-16 studio-slider"
+              />
+            </div>
           </div>
-      </div>
-
-      <div className="grid lg:grid-cols-12 gap-8">
-        {/* Sidebar: Project Navigation */}
-        <div className="lg:col-span-3 space-y-6">
-            <div className="bg-slate-900/40 border border-slate-700/30 rounded-2xl p-4">
-                <h4 className="text-[10px] font-bold text-slate-500 uppercase tracking-widest mb-4 px-2">Project Tracks</h4>
-                <div className="space-y-2">
-                    {projectTracks.map((track) => (
-                        <div 
-                            key={track.id}
-                            onClick={() => setActiveTrackId(track.id)}
-                            className={`p-3 rounded-xl cursor-pointer transition-all border ${activeTrackId === track.id ? 'bg-indigo-500/10 border-indigo-500/50' : 'bg-slate-800/30 border-transparent hover:bg-slate-800'}`}
-                        >
-                            <p className={`text-xs font-medium truncate ${activeTrackId === track.id ? 'text-white' : 'text-slate-400'}`}>{track.name}</p>
-                            <p className="text-[9px] text-slate-500 mt-1">{track.analysis?.loudness} LUFS</p>
-                        </div>
-                    ))}
-                </div>
-            </div>
-
-            <div className="bg-slate-900/40 border border-slate-700/30 rounded-2xl p-4">
-                <h4 className="text-[10px] font-bold text-slate-500 uppercase tracking-widest mb-4 px-2">Global Variations</h4>
-                <div className="space-y-2">
-                    <button onClick={() => setActiveVariationId('original')} className={`w-full text-left p-3 rounded-xl text-xs font-bold transition-all border ${activeVariationId === 'original' ? 'bg-slate-700 border-slate-500 text-white' : 'text-slate-500 hover:text-slate-300'}`}>Original Mix</button>
-                    {masteringVariations.map((v) => (
-                        <button key={v.id} onClick={() => setActiveVariationId(v.id)} className={`w-full text-left p-3 rounded-xl text-xs font-bold transition-all border ${activeVariationId === v.id ? 'bg-indigo-600 border-indigo-400 text-white' : 'text-slate-500 hover:text-slate-300'}`}>{v.name}</button>
-                    ))}
-                </div>
-            </div>
         </div>
 
-        {/* Main Console */}
-        <div className="lg:col-span-9 space-y-6">
-            <div className="bg-slate-900/60 backdrop-blur-lg border border-slate-700/50 p-6 rounded-2xl shadow-2xl">
-                 <div className="flex justify-between items-center mb-6">
-                    <div className="px-3 py-1 rounded-full bg-slate-800 border border-slate-700 text-[10px] font-bold text-indigo-400 uppercase tracking-widest">
-                        Currently Auditioning: {activeTrack?.name}
-                    </div>
-                    {activeVariationId !== 'original' && (
-                        <div className="flex items-center text-xs text-green-400">
-                             <div className="w-1.5 h-1.5 rounded-full bg-green-400 mr-2 animate-pulse"></div>
-                             Fingerprint Matched
-                        </div>
-                    )}
-                 </div>
+        {/* Matte OLED Waveform */}
+        <div className="studio-screen rounded-xl p-3">
+          <WaveformCanvas
+            buffer={activeBuffer}
+            progress={progress}
+            onSeek={handleSeek}
+            accentColor={auditionMode === 'master' ? '#d9481e' : '#a8a29e'}
+            height={144}
+          />
+        </div>
 
-                 <div className="h-48 mb-8 flex items-center justify-center bg-slate-950/50 rounded-2xl overflow-hidden border border-slate-800 shadow-inner">
-                    <WaveformCanvas buffer={currentBuffer} />
-                 </div>
-                 
-                 {audioCtxRef.current && sourceNodeRef.current && (
-                    <div className="h-32 mb-8">
-                        <SpectrumAnalyzer audioContext={audioCtxRef.current} audioNode={sourceNodeRef.current} />
-                    </div>
-                 )}
-
-                 <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                    {[
-                        { label: 'Project LUFS', value: activeVariationId === 'original' ? activeTrack?.analysis?.loudness : '-14.0', unit: 'LUFS', color: 'text-indigo-400' },
-                        { label: 'Dynamic Range', value: activeVariationId === 'original' ? activeTrack?.analysis?.dynamicRange : '8.2', unit: 'dB', color: 'text-primary' },
-                        { label: 'Sample Rate', value: currentBuffer?.sampleRate, unit: 'Hz', color: 'text-slate-400' },
-                        { label: 'Cohesion', value: activeVariationId === 'original' ? '0' : '98', unit: '%', color: 'text-green-400' }
-                    ].map((metric, i) => (
-                        <div key={i} className="p-4 bg-slate-800/40 rounded-xl border border-slate-700/20 text-center">
-                            <span className="block text-[9px] uppercase text-slate-500 font-bold mb-1">{metric.label}</span>
-                            <span className={`text-sm font-mono font-bold ${metric.color}`}>{metric.value} <span className="text-[10px] opacity-50">{metric.unit}</span></span>
-                        </div>
-                    ))}
-                 </div>
-            </div>
-
-            <div className="flex flex-col sm:flex-row gap-4 justify-center pt-6">
-                <Button 
-                    onClick={() => { if(isActuallyPlaying) playPause(); setCurrentPage(AppPage.SETTINGS); }}
-                    variant="ghost" 
-                    leftIcon={<IconCog className="w-5 h-5"/>}
+        {/* Compact 4-Button Listening Check */}
+        <div className="pt-3 border-t border-hairline flex flex-wrap items-center justify-between gap-3">
+          <span className="text-xs text-stone-500">Test how it sounds on:</span>
+          <div className="inline-flex flex-wrap rounded-lg bg-surface border border-hairline p-1 gap-1">
+            {LISTENING_CHECKS.map((item) => {
+              const active = checkId === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    setCheckId(item.id);
+                    if (item.id !== 'normal') setMatchVolume(false);
+                  }}
+                  className={`px-3 py-1 rounded-md text-xs font-medium cursor-pointer transition-colors ${
+                    active
+                      ? 'bg-[#141413] text-white'
+                      : 'text-stone-600 hover:text-[#141413]'
+                  }`}
                 >
-                    Project Settings
-                </Button>
-                <Button 
-                    onClick={() => { if(isActuallyPlaying) playPause(); setCurrentPage(AppPage.DOWNLOAD); }} 
-                    size="lg"
-                    rightIcon={<IconCheckCircle className="w-5 h-5"/>}
-                >
-                    {t('finalize_download')}
-                </Button>
-            </div>
+                  {item.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
+
+      {/* Album Track Switcher & Sequencer (Only shown for multi-track Album/EP) */}
+      {projectTracks.length > 1 && (
+        <div className="space-y-5 mb-6">
+          <div className="studio-panel rounded-2xl p-4 sm:p-5">
+            <p className="text-xs font-mono uppercase tracking-wider text-stone-500 mb-3">
+              Album Tracks ({projectTracks.length})
+            </p>
+            <div className="grid sm:grid-cols-2 gap-2">
+              {projectTracks.map((t, idx) => {
+                const active = t.id === activeTrack.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => {
+                      stopPlayback(true);
+                      setActiveTrackId(t.id);
+                    }}
+                    className={`px-3.5 py-2.5 rounded-xl border text-left text-xs flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                      active
+                        ? 'bg-[#141413] border-[#141413] text-white'
+                        : 'bg-surface/60 border-hairline text-[#141413] hover:border-stone-400'
+                    }`}
+                  >
+                    <span className="truncate font-medium">
+                      {idx + 1}. {t.name}
+                    </span>
+                    <span className={`font-mono shrink-0 ${active ? 'text-stone-300' : 'text-stone-500'}`}>
+                      {formatTime(t.duration)}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <AlbumSequencer
+            tracks={projectTracks}
+            analysesByTrackId={selectedVariation.projectAnalyses}
+            hasAccess={hasProAccess('album_sequencer')}
+            onRequestUnlock={() => setGatedFeature('album_sequencer')}
+            onMoveTrack={(index, direction) => {
+              setProjectTracks((prev) => {
+                const target = index + direction;
+                if (target < 0 || target >= prev.length) return prev;
+                const next = [...prev];
+                const [moved] = next.splice(index, 1);
+                next.splice(target, 0, moved);
+                return next;
+              });
+            }}
+            onUpdateSequence={(trackId, patch: Partial<AlbumTrackSequence>) => {
+              setProjectTracks((prev) =>
+                prev.map((t) =>
+                  t.id === trackId
+                    ? {
+                        ...t,
+                        sequence: {
+                          ...DEFAULT_TRACK_SEQUENCE,
+                          ...(t.sequence || {}),
+                          ...patch,
+                        },
+                      }
+                    : t
+                )
+              );
+            }}
+            auditioningIndex={auditioningTransitionIdx}
+            onAuditionTransition={(fromIndex) => {
+              const trackA = projectTracks[fromIndex];
+              const trackB = projectTracks[fromIndex + 1];
+              if (!trackA || !trackB) return;
+              const bufA = selectedVariation.projectBuffers?.[trackA.id] || trackA.audioBuffer;
+              const bufB = selectedVariation.projectBuffers?.[trackB.id] || trackB.audioBuffer;
+              if (!bufA || !bufB) return;
+
+              if (auditioningTransitionIdx === fromIndex && isPlayingRef.current) {
+                stopPlayback(false);
+                setAuditioningTransitionIdx(null);
+                return;
+              }
+
+              const previewBuf = renderTransitionPreviewBuffer(trackA, bufA, trackB, bufB, 3.5);
+              setAuditioningTransitionIdx(fromIndex);
+              startBufferAt(previewBuf, 0, 'master', false, 'bypass', false);
+              if (sourceNodeRef.current) {
+                const prevEnd = sourceNodeRef.current.onended;
+                sourceNodeRef.current.onended = (ev) => {
+                  setAuditioningTransitionIdx(null);
+                  if (prevEnd && sourceNodeRef.current) prevEnd.call(sourceNodeRef.current, ev);
+                };
+              }
+            }}
+          />
+        </div>
+      )}
+
+      {/* Bottom CTA */}
+      <div className="flex justify-end">
+        <Button
+          size="lg"
+          variant="primary"
+          onClick={() => {
+            stopPlayback(false);
+            setCurrentPage(AppPage.DOWNLOAD);
+          }}
+          rightIcon={<IconArrowRight className="w-4 h-4" />}
+          className="w-full sm:w-auto"
+        >
+          Continue to Download
+        </Button>
+      </div>
+
+      <ProFeatureGateModal featureId={gatedFeature} onClose={() => setGatedFeature(null)} />
     </div>
   );
 };

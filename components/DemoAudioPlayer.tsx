@@ -1,165 +1,242 @@
-
 import React, { useState, useEffect, useRef } from 'react';
-import { processAudio } from '../services/audioProcessingService';
-import { MasteringSettings } from '../types';
-import { Genre, LoudnessTarget, StereoWidth, TonePreference, BACKGROUND_MUSIC_URL, IconPlay, IconPause } from '../constants';
-import LoadingSpinner from './LoadingSpinner';
+import { processAudio, analyzeAudioBuffer } from '../services/audioProcessingService';
+import { createBaseMasteringSettings } from '../services/masteringPresets';
+import { generateAfrobeatsDemoBuffer } from '../utils/demoTrackGenerator';
+import { AudioAnalysis, Genre } from '../types';
+import { IconPlay, IconPause } from '../constants';
 import WaveformCanvas from './WaveformCanvas';
-import ToggleSwitch from './ToggleSwitch';
 
 const DemoAudioPlayer: React.FC = () => {
-    const [isLoading, setIsLoading] = useState(true);
-    const [error, setError] = useState<string | null>(null);
-    const [isPlaying, setIsPlaying] = useState(false);
-    const [isMastered, setIsMastered] = useState(false);
-    
-    const audioCtxRef = useRef<AudioContext | null>(null);
-    const sourceNodeRef = useRef<AudioBufferSourceNode | null>(null);
-    const originalBufferRef = useRef<AudioBuffer | null>(null);
-    const masteredBufferRef = useRef<AudioBuffer | null>(null);
-    const isMountedRef = useRef(true);
-    
-    useEffect(() => {
-        isMountedRef.current = true;
-        
-        const dataUriToArrayBuffer = (dataUri: string): ArrayBuffer => {
-            if (!dataUri.startsWith('data:')) {
-                throw new Error('Invalid data URI');
-            }
-            const parts = dataUri.split(',');
-            if (parts.length < 2) {
-                 throw new Error('Invalid data URI: no base64 content');
-            }
-            const base64 = parts[1];
-            // Fix: sanitize base64 string to handle potential URL-safe characters or whitespaces
-            const safeBase64 = base64.replace(/-/g, '+').replace(/_/g, '/').replace(/\s/g, '');
-            
-            const byteString = atob(safeBase64);
-            const len = byteString.length;
-            const bytes = new Uint8Array(len);
-            for (let i = 0; i < len; i++) {
-                bytes[i] = byteString.charCodeAt(i);
-            }
-            return bytes.buffer;
-        };
+  const [isPreparing, setIsPreparing] = useState(true);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [mode, setMode] = useState<'mastered' | 'original'>('mastered');
+  const [loudnessMatch, setLoudnessMatch] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const [beforeStats, setBeforeStats] = useState<AudioAnalysis | null>(null);
+  const [afterStats, setAfterStats] = useState<AudioAnalysis | null>(null);
 
-        const setupAudio = async () => {
-            try {
-                audioCtxRef.current = new (window.AudioContext || (window as any).webkitAudioContext)();
-                const arrayBuffer = dataUriToArrayBuffer(BACKGROUND_MUSIC_URL);
-                const decodedBuffer = await audioCtxRef.current.decodeAudioData(arrayBuffer);
-                if (!isMountedRef.current) return;
-                originalBufferRef.current = decodedBuffer;
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const sourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const gainRef = useRef<GainNode | null>(null);
+  const originalRef = useRef<AudioBuffer | null>(null);
+  const masteredRef = useRef<AudioBuffer | null>(null);
+  const offsetRef = useRef(0);
+  const startedAtRef = useRef(0);
+  const rafRef = useRef(0);
 
-                const demoSettings: MasteringSettings = {
-                    genre: Genre.HIPHOP,
-                    loudnessTarget: LoudnessTarget.STREAMING_LOUD,
-                    tonePreference: TonePreference.PUNCHY,
-                    stereoWidth: StereoWidth.WIDE,
-                    customLoudnessValue: -11,
-                    compressionAmount: 65,
-                    saturationAmount: 15,
-                    bassBoost: 1,
-                    trebleBoost: 0.5,
-                };
-                
-                const processedBuffer = await processAudio(decodedBuffer, demoSettings);
-                if (!isMountedRef.current) return;
-                masteredBufferRef.current = processedBuffer;
+  useEffect(() => {
+    let active = true;
+    const init = async () => {
+      try {
+        const raw = generateAfrobeatsDemoBuffer(44100);
+        const before = analyzeAudioBuffer(raw);
+        const settings = createBaseMasteringSettings(Genre.AFROBEATS);
+        const mastered = await processAudio(raw, settings);
+        const after = analyzeAudioBuffer(mastered);
 
-            } catch (err) {
-                console.error("Failed to set up demo audio:", err);
-                if(isMountedRef.current) setError("Could not load demo audio. It might be a network issue or an unsupported format.");
-            } finally {
-                if(isMountedRef.current) setIsLoading(false);
-            }
-        };
-
-        setupAudio();
-
-        return () => {
-            isMountedRef.current = false;
-            sourceNodeRef.current?.stop();
-            if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
-                audioCtxRef.current.close().catch(console.error);
-            }
-        }
-    }, []);
-
-    const playBuffer = (buffer: AudioBuffer | null) => {
-        const audioCtx = audioCtxRef.current;
-        if (!buffer || !audioCtx) return;
-
-        if (audioCtx.state === 'suspended') {
-            audioCtx.resume();
-        }
-
-        if (sourceNodeRef.current) {
-            sourceNodeRef.current.onended = null;
-            sourceNodeRef.current.stop();
-        }
-
-        const source = audioCtx.createBufferSource();
-        source.buffer = buffer;
-        source.connect(audioCtx.destination);
-        source.start(0);
-
-        sourceNodeRef.current = source;
-        setIsPlaying(true);
-        
-        source.onended = () => {
-            if (isMountedRef.current) {
-                setIsPlaying(false);
-                sourceNodeRef.current = null;
-            }
-        };
+        if (!active) return;
+        originalRef.current = raw;
+        masteredRef.current = mastered;
+        setBeforeStats(before);
+        setAfterStats(after);
+      } catch (err) {
+        console.error('Demo synthesis failed:', err);
+      } finally {
+        if (active) setIsPreparing(false);
+      }
     };
-    
-    const handlePlayPause = () => {
-        if (isPlaying) {
-            sourceNodeRef.current?.stop();
-        } else {
-            const bufferToPlay = isMastered ? masteredBufferRef.current : originalBufferRef.current;
-            playBuffer(bufferToPlay);
-        }
-    };
-    
-    const handleToggle = () => {
-        const newIsMastered = !isMastered;
-        setIsMastered(newIsMastered);
-        if (isPlaying) {
-            const bufferToPlay = newIsMastered ? masteredBufferRef.current : originalBufferRef.current;
-            playBuffer(bufferToPlay);
-        }
-    };
+    init();
 
-    if (isLoading) {
-        return <div className="bg-slate-800/50 p-8 rounded-2xl flex justify-center items-center"><LoadingSpinner text="Loading Audio Demo..." /></div>;
+    return () => {
+      active = false;
+      cancelAnimationFrame(rafRef.current);
+      try {
+        sourceRef.current?.stop();
+      } catch {}
+      audioCtxRef.current?.close().catch(() => {});
+    };
+  }, []);
+
+  const computeGainForMode = (targetMode: 'mastered' | 'original', match: boolean) => {
+    if (!match || !beforeStats || !afterStats) return 1.0;
+    if (targetMode === 'mastered') {
+      const diffDb = beforeStats.integratedLufs - afterStats.integratedLufs;
+      return Math.pow(10, Math.max(-24, Math.min(0, diffDb)) / 20);
+    }
+    return 1.0;
+  };
+
+  const startPlayback = (startOffset: number, targetMode: 'mastered' | 'original', match: boolean) => {
+    const buffer = targetMode === 'mastered' ? masteredRef.current : originalRef.current;
+    if (!buffer) return;
+
+    if (!audioCtxRef.current) {
+      const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      audioCtxRef.current = new Ctx();
+      gainRef.current = audioCtxRef.current.createGain();
+      gainRef.current.connect(audioCtxRef.current.destination);
     }
 
-    if (error) {
-         return <div className="bg-slate-800/50 p-8 rounded-2xl text-center text-red-400">{error}</div>;
+    const ctx = audioCtxRef.current;
+    if (ctx.state === 'suspended') ctx.resume();
+
+    if (sourceRef.current) {
+      sourceRef.current.onended = null;
+      try {
+        sourceRef.current.stop();
+      } catch {}
     }
 
-    return (
-        <div className="bg-slate-800/50 backdrop-blur-lg border border-slate-700/50 rounded-2xl p-6 md:p-8 shadow-2xl shadow-black/20 card-accent">
-            <div className="flex flex-col sm:flex-row items-center justify-between mb-4 gap-4">
-                <div>
-                    <p className="font-bold text-white">"Future Funk" - Demo Track</p>
-                    <p className="text-sm text-white">Electronic Pop</p>
-                </div>
-                <ToggleSwitch isEnabled={isMastered} onToggle={handleToggle} disabledLabel="Original" enabledLabel="Mastered" />
-            </div>
-            <div className="h-24 bg-slate-900/50 rounded-lg flex items-center justify-center mb-4 overflow-hidden">
-                <WaveformCanvas buffer={isMastered ? masteredBufferRef.current : originalBufferRef.current} />
-            </div>
-             <div className="flex items-center space-x-4">
-                <button onClick={handlePlayPause} className="text-white hover:text-primary-focus transition-colors">
-                    {isPlaying ? <IconPause className="w-10 h-10"/> : <IconPlay className="w-10 h-10"/>}
-                </button>
-            </div>
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    src.loop = true;
+    if (gainRef.current) {
+      gainRef.current.gain.setTargetAtTime(computeGainForMode(targetMode, match), ctx.currentTime, 0.015);
+      src.connect(gainRef.current);
+    } else {
+      src.connect(ctx.destination);
+    }
+
+    const safeOffset = ((startOffset % buffer.duration) + buffer.duration) % buffer.duration;
+    src.start(0, safeOffset);
+    sourceRef.current = src;
+    startedAtRef.current = ctx.currentTime - safeOffset;
+    setIsPlaying(true);
+
+    cancelAnimationFrame(rafRef.current);
+    const tick = () => {
+      if (!audioCtxRef.current || !buffer) return;
+      const elapsed = (audioCtxRef.current.currentTime - startedAtRef.current) % buffer.duration;
+      offsetRef.current = elapsed;
+      setProgress(elapsed / buffer.duration);
+      rafRef.current = requestAnimationFrame(tick);
+    };
+    rafRef.current = requestAnimationFrame(tick);
+  };
+
+  const stopPlayback = () => {
+    cancelAnimationFrame(rafRef.current);
+    if (sourceRef.current) {
+      try {
+        sourceRef.current.stop();
+      } catch {}
+      sourceRef.current = null;
+    }
+    setIsPlaying(false);
+  };
+
+  const handleTogglePlay = () => {
+    if (isPlaying) stopPlayback();
+    else startPlayback(offsetRef.current, mode, loudnessMatch);
+  };
+
+  const handleSwitchMode = (nextMode: 'mastered' | 'original') => {
+    setMode(nextMode);
+    if (isPlaying) startPlayback(offsetRef.current, nextMode, loudnessMatch);
+  };
+
+  const handleToggleMatch = () => {
+    const next = !loudnessMatch;
+    setLoudnessMatch(next);
+    if (isPlaying && gainRef.current && audioCtxRef.current) {
+      gainRef.current.gain.setTargetAtTime(computeGainForMode(mode, next), audioCtxRef.current.currentTime, 0.02);
+    }
+  };
+
+  const handleSeek = (ratio: number) => {
+    const dur = originalRef.current?.duration || 1;
+    offsetRef.current = ratio * dur;
+    setProgress(ratio);
+    if (isPlaying) startPlayback(offsetRef.current, mode, loudnessMatch);
+  };
+
+  const activeBuffer = mode === 'mastered' ? masteredRef.current : originalRef.current;
+  const activeStats = mode === 'mastered' ? afterStats : beforeStats;
+
+  return (
+    <div className="studio-panel rounded-xl p-5 sm:p-6">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-5">
+        <div className="flex items-center gap-3.5">
+          <button
+            type="button"
+            disabled={isPreparing}
+            onClick={handleTogglePlay}
+            className="w-11 h-11 rounded-full bg-[#141413] hover:bg-primary text-white flex items-center justify-center transition-colors active:translate-y-px disabled:opacity-40 cursor-pointer shrink-0"
+            aria-label={isPlaying ? 'Pause demo' : 'Play demo'}
+          >
+            {isPlaying ? <IconPause className="w-4 h-4" /> : <IconPlay className="w-4 h-4 ml-0.5" />}
+          </button>
+          <div>
+            <p className="text-base font-heading font-semibold text-[#141413] tracking-tight">
+              Lagos Bounce
+            </p>
+            <p className="text-xs text-stone-500">
+              Afrobeats demo track
+            </p>
+          </div>
         </div>
-    );
+
+        {/* Before / After Toggle */}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-lg bg-surface border border-hairline p-1">
+            <button
+              type="button"
+              onClick={() => handleSwitchMode('original')}
+              className={`px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                mode === 'original'
+                  ? 'bg-white text-[#141413] shadow-xs'
+                  : 'text-stone-600 hover:text-[#141413]'
+              }`}
+            >
+              Before
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSwitchMode('mastered')}
+              className={`px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                mode === 'mastered'
+                  ? 'bg-[#141413] text-white shadow-xs'
+                  : 'text-stone-600 hover:text-[#141413]'
+              }`}
+            >
+              After
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleToggleMatch}
+            title="Keep both versions at the same volume so you hear the real clarity"
+            className={`px-3 py-2 rounded-lg text-xs border transition-colors cursor-pointer ${
+              loudnessMatch
+                ? 'bg-primary-muted border-primary/40 text-primary font-medium'
+                : 'bg-white border-hairline text-stone-600 hover:text-[#141413]'
+            }`}
+          >
+            Match Volume {loudnessMatch ? 'On' : 'Off'}
+          </button>
+        </div>
+      </div>
+
+      {/* Matte Black OLED Waveform Screen */}
+      <div className="studio-screen rounded-lg p-2.5">
+        {isPreparing ? (
+          <div className="h-[112px] flex items-center justify-center gap-2.5 text-xs text-stone-300">
+            <span className="w-3.5 h-3.5 border-2 border-primary border-t-transparent rounded-full animate-spin" />
+            Loading demo...
+          </div>
+        ) : (
+          <WaveformCanvas
+            buffer={activeBuffer}
+            progress={progress}
+            onSeek={handleSeek}
+            accentColor={mode === 'mastered' ? '#e85d2a' : '#a8a29e'}
+            height={112}
+          />
+        )}
+      </div>
+    </div>
+  );
 };
 
 export default DemoAudioPlayer;

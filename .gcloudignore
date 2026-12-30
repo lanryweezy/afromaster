@@ -1,0 +1,15 @@
+.git/
+.gitignore
+.env
+.env.*
+!.env.example
+.github/
+__tests__/
+__mocks__/
+coverage/
+node_modules/.cache/
+.cache/
+.turbo/
+*.map
+*.tsbuildinfo
+*.log

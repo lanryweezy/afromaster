@@ -1,0 +1,69 @@
+{
+  "entities": {
+    "UserStudioProfile": {
+      "title": "User Studio Profile",
+      "description": "Authenticated artist/engineer profile storing verified identity, studio credit balance (decrement-only from client; grants via Admin SDK), subscription tier (server-managed), and unlocked Pro Intelligence features (server-managed).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Immutable Firebase Auth UID matching the document ID.",
+          "maxLength": 128
+        },
+        "email": {
+          "type": "string",
+          "description": "Immutable verified email matching request.auth.token.email.",
+          "maxLength": 320
+        },
+        "name": {
+          "type": "string",
+          "description": "Artist or studio display name.",
+          "maxLength": 100
+        },
+        "credits": {
+          "type": "number",
+          "description": "Available studio mastering credits (0 on create; 0..100000; client updates may only decrement)."
+        },
+        "plan": {
+          "type": "string",
+          "description": "Server-managed studio plan tier: free (initial default), single, ep, pro, or label.",
+          "maxLength": 16
+        },
+        "subscriptionBilling": {
+          "type": "string",
+          "description": "Server-managed billing cycle: pack (initial default) or monthly.",
+          "maxLength": 16
+        },
+        "subscriptionRenewsAt": {
+          "type": "string",
+          "description": "Server-managed optional ISO timestamp for monthly pass renewal (null on create).",
+          "maxLength": 64
+        },
+        "unlockedProFeatures": {
+          "type": "array",
+          "description": "Server-managed deduplicated allowlist of unlocked ProFeatureId strings (empty on create, max 5)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Firestore server timestamp pinned to request.time."
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "name",
+        "credits",
+        "plan",
+        "subscriptionBilling",
+        "unlockedProFeatures",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "UserStudioProfile",
+      "description": "Private per-user studio account, credit balance, and server-managed Pro tier entitlements."
+    }
+  }
+}

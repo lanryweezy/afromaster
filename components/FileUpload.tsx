@@ -1,203 +1,171 @@
-import React, { useState, useCallback, useEffect } from 'react';
+import React, { useState, useCallback } from 'react';
 import { useDropzone, FileRejection } from 'react-dropzone';
 import { analyticsService } from '../services/analyticsService';
-import { IconUpload, IconMusicNote, IconXCircle, IconCheckCircle } from '../constants';
+import { IconUpload, IconMusicNote, IconXCircle } from '../constants';
 
 interface FileUploadProps {
-  onFileAccepted: (file: File) => void;
-  acceptedMimeTypes?: string[];
-  existingFile?: { name: string; size: number; duration?: number } | File | null; 
+  onFilesAccepted: (files: File[]) => void;
+  existingFile?: { name: string; size?: number; duration?: number } | File | null;
   onFileCleared?: () => void;
-  label?: string; 
+  label?: string;
+  sublabel?: string;
   id?: string;
   multiple?: boolean;
+  compact?: boolean;
+  disabled?: boolean;
 }
 
 const formatDuration = (seconds?: number): string => {
   if (seconds === undefined || isNaN(seconds)) return '';
   const minutes = Math.floor(seconds / 60);
-  const remainingSeconds = Math.floor(seconds % 60);
-  return `${minutes}:${remainingSeconds < 10 ? '0' : ''}${remainingSeconds}`;
+  const rem = Math.floor(seconds % 60);
+  return `${minutes}:${rem < 10 ? '0' : ''}${rem}`;
 };
 
-const FileUpload: React.FC<FileUploadProps> = ({ 
-  onFileAccepted, 
-  acceptedMimeTypes = ['audio/mpeg', 'audio/wav', 'audio/aiff', 'audio/flac'],
-  existingFile: externalFile, 
+const AUDIO_ACCEPT = {
+  'audio/wav': ['.wav'],
+  'audio/x-wav': ['.wav'],
+  'audio/mpeg': ['.mp3'],
+  'audio/flac': ['.flac'],
+  'audio/x-flac': ['.flac'],
+  'audio/aiff': ['.aiff', '.aif'],
+  'audio/x-aiff': ['.aiff', '.aif'],
+  'audio/mp4': ['.m4a'],
+  'audio/ogg': ['.ogg'],
+  'audio/webm': ['.webm'],
+};
+
+const FileUpload: React.FC<FileUploadProps> = ({
+  onFilesAccepted,
+  existingFile,
   onFileCleared,
   label,
-  id = 'file-upload',
-  multiple = false
+  sublabel,
+  id = 'audio-file-upload',
+  multiple = false,
+  compact = false,
+  disabled = false,
 }) => {
-  const [internalFile, setInternalFile] = useState<File | null>(null);
-  const [fileInfo, setFileInfo] = useState<{ name: string; size: number; duration?: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [isUploading, setIsUploading] = useState(false);
 
-  useEffect(() => {
-    if (externalFile) {
-      if (externalFile instanceof File) {
-        setInternalFile(externalFile);
-        setFileInfo({ name: externalFile.name, size: externalFile.size });
-      } else {
-        setFileInfo(externalFile);
-        setInternalFile(null);
+  const onDrop = useCallback(
+    (acceptedFiles: File[], rejections: FileRejection[]) => {
+      setError(null);
+      if (rejections.length > 0 && acceptedFiles.length === 0) {
+        const msg =
+          rejections[0].errors[0]?.message ||
+          'Unsupported file format. Please upload WAV, FLAC, AIFF, MP3, M4A, or OGG.';
+        setError(msg);
+        analyticsService.trackError('file_upload_rejection', msg, 'upload');
+        return;
       }
-    } else {
-      setInternalFile(null);
-      setFileInfo(null);
-    }
-  }, [externalFile]);
 
-
-  const onDrop = useCallback((acceptedFiles: File[], fileRejections: FileRejection[]) => {
-    setError(null);
-    
-    if (fileRejections.length > 0) {
-      const rejectionError = fileRejections[0].errors[0]?.message || `File type not supported.`;
-      setError(rejectionError);
-      analyticsService.trackError('file_upload_rejection', rejectionError, 'upload_page');
-      return;
-    }
-
-    if (acceptedFiles.length > 0) {
-      setIsUploading(true);
-      
-      // If multiple is true, we call onFileAccepted for each file
-      // If multiple is false, we only handle the first one
-      const filesToProcess = multiple ? acceptedFiles : [acceptedFiles[0]];
-      
-      filesToProcess.forEach((file, index) => {
-        setTimeout(() => {
-          onFileAccepted(file);
-          if (index === filesToProcess.length - 1) {
-            setIsUploading(false);
-          }
-          analyticsService.trackFileUpload(file.size, file.type);
-        }, 300 * (index + 1));
-      });
-
-      if (!multiple) {
-        setInternalFile(acceptedFiles[0]);
-        setFileInfo({ name: acceptedFiles[0].name, size: acceptedFiles[0].size });
+      if (acceptedFiles.length > 0) {
+        const list = multiple ? acceptedFiles : [acceptedFiles[0]];
+        list.forEach((f) => analyticsService.trackFileUpload(f.size, f.type));
+        onFilesAccepted(list);
       }
-    }
-  }, [onFileAccepted, acceptedMimeTypes, onFileCleared, multiple]);
+    },
+    [multiple, onFilesAccepted]
+  );
 
-  const { getRootProps, getInputProps, isDragActive, open } = useDropzone({
+  const { getRootProps, getInputProps, isDragActive } = useDropzone({
     onDrop,
-    accept: acceptedMimeTypes.reduce((acc, type) => ({ ...acc, [type]: [] }), {}),
-    multiple: multiple,
-    noClick: true,
-  } as any);
+    accept: AUDIO_ACCEPT,
+    multiple,
+    disabled,
+    onDragEnter: undefined,
+    onDragOver: undefined,
+    onDragLeave: undefined,
+  });
 
-  const clearFile = useCallback(() => {
-    setInternalFile(null);
-    setFileInfo(null);
-    setError(null);
-    setIsUploading(false);
-    if (onFileCleared) {
-      onFileCleared();
-    }
-  }, [onFileCleared]);
-  
-  const currentDisplayFile = internalFile ? {name: internalFile.name, size: internalFile.size, duration: fileInfo?.duration} : fileInfo;
-
+  const displayFile =
+    existingFile instanceof File
+      ? { name: existingFile.name, size: existingFile.size }
+      : existingFile || null;
 
   return (
     <div className="w-full">
-      {label && <p className="text-sm text-slate-300 mb-3 text-center font-medium">{label}</p>}
-      {!currentDisplayFile ? (
+      {label && (
+        <label htmlFor={id} className="block text-xs font-medium text-stone-600 mb-2">
+          {label}
+        </label>
+      )}
+
+      {!displayFile ? (
         <div
           {...getRootProps()}
-          className={`relative border-2 border-dashed rounded-2xl p-8 text-center cursor-pointer transition-all duration-300 ease-in-out overflow-hidden group
-            ${isDragActive 
-              ? 'border-orange-400 bg-orange-500/10 shadow-lg shadow-orange-500/20 scale-[1.02]' 
-              : 'border-slate-600 bg-slate-800/30 hover:border-orange-500 hover:bg-slate-700/50 hover:shadow-lg hover:shadow-orange-500/10'
-            }`}
+          className={`rounded-xl border border-dashed text-center transition-all duration-150 cursor-pointer group ${
+            compact ? 'p-4' : 'p-8 sm:p-12'
+          } ${
+            disabled ? 'opacity-50 cursor-not-allowed' : ''
+          } ${
+            isDragActive
+              ? 'border-primary bg-primary-muted'
+              : 'border-[#ccc6ba] bg-canvas hover:border-[#141413] hover:bg-surface/60'
+          }`}
         >
-          {/* Animated background gradient */}
-          <div className="absolute inset-0 bg-gradient-to-br from-orange-500/5 via-transparent to-red-500/5 opacity-0 group-hover:opacity-100 transition-opacity duration-500"></div>
-          
           <input {...getInputProps()} id={id} />
-          <div onClick={open} className="relative z-10 w-full h-full"> {/* Wrapper to capture clicks */}
-            <div className={`transition-all duration-300 ${isDragActive ? 'scale-110' : 'group-hover:scale-105'}`}>
-              <div className="w-16 h-16 mx-auto mb-4 bg-gradient-to-br from-orange-500 to-red-600 rounded-full flex items-center justify-center shadow-lg">
-                <IconUpload className="w-8 h-8 text-white" />
-              </div>
+          <div className="flex flex-col items-center">
+            <div
+              className={`rounded-lg bg-white border border-hairline flex items-center justify-center text-[#141413] group-hover:bg-[#141413] group-hover:text-white transition-colors ${
+                compact ? 'w-9 h-9 mb-2' : 'w-11 h-11 mb-3.5'
+              }`}
+            >
+              <IconUpload className={compact ? 'w-4 h-4' : 'w-5 h-5'} />
             </div>
-            
+
             {isDragActive ? (
-              <div className="animate-bounce-in">
-                <p className="text-lg font-semibold text-orange-400 mb-2">Drop your track here!</p>
-                <p className="text-sm text-slate-400">Release to upload</p>
-              </div>
+              <p className="text-sm font-medium text-primary">
+                Drop {multiple ? 'files' : 'file'}
+              </p>
             ) : (
-              <div>
-                <p className="text-lg font-medium text-white mb-2">
-                  Drag & drop your audio file here
+              <>
+                <p className={`${compact ? 'text-xs' : 'text-base'} font-semibold text-[#141413]`}>
+                  {sublabel || `Drop your song here or click to browse`}
                 </p>
-                <p className="text-sm text-slate-400 mb-4">
-                  or <span className="text-orange-400 underline font-medium hover:text-orange-300 transition-colors">click to browse</span>
-                </p>
-                <div className="flex flex-wrap justify-center gap-2 text-xs text-slate-500">
-                  <span className="bg-slate-700/50 px-2 py-1 rounded-md">MP3</span>
-                  <span className="bg-slate-700/50 px-2 py-1 rounded-md">WAV</span>
-                  <span className="bg-slate-700/50 px-2 py-1 rounded-md">AIFF</span>
-                  <span className="bg-slate-700/50 px-2 py-1 rounded-md">FLAC</span>
-                </div>
-              </div>
+                {!compact && (
+                  <p className="text-xs text-stone-500 mt-1.5 font-mono">
+                    WAV · FLAC · MP3 · M4A
+                  </p>
+                )}
+              </>
             )}
           </div>
         </div>
       ) : (
-        <div className="relative p-6 bg-gradient-to-br from-slate-800 to-slate-900 border border-slate-700/50 rounded-2xl text-center shadow-lg hover:shadow-xl transition-all duration-300 group">
-          {/* Success indicator */}
-          <div className="absolute top-3 left-3 text-green-400">
-            <IconCheckCircle className="w-5 h-5" />
-          </div>
-          
-          <button 
-            onClick={clearFile} 
-            className="absolute top-3 right-3 text-slate-400 hover:text-red-400 hover:bg-red-400/10 transition-all duration-200 p-1.5 rounded-lg hover:scale-110"
-            aria-label="Remove file"
-          >
-            <IconXCircle className="w-5 h-5" />
-          </button>
-          
-          {isUploading ? (
-            <div className="animate-pulse">
-              <div className="w-12 h-12 mx-auto mb-3 bg-gradient-to-br from-orange-500 to-red-600 rounded-full flex items-center justify-center">
-                <div className="w-6 h-6 border-2 border-white/30 border-t-white rounded-full animate-spin"></div>
-              </div>
-              <p className="text-sm font-medium text-orange-400">Processing file...</p>
+        <div className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-surface border border-hairline">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-lg bg-[#141413] flex items-center justify-center text-white shrink-0">
+              <IconMusicNote className="w-4 h-4" />
             </div>
-          ) : (
-            <>
-              <div className="w-12 h-12 mx-auto mb-3 bg-gradient-to-br from-green-500 to-blue-600 rounded-full flex items-center justify-center shadow-lg group-hover:scale-110 transition-transform duration-300">
-                <IconMusicNote className="w-6 h-6 text-white" />
-              </div>
-              <p className="text-base font-medium text-white truncate px-4 mb-2" title={currentDisplayFile.name}>
-                {currentDisplayFile.name}
+            <div className="min-w-0 text-left">
+              <p className="text-sm font-medium text-[#141413] truncate" title={displayFile.name}>
+                {displayFile.name}
               </p>
-              <div className="flex items-center justify-center gap-4 text-sm text-slate-400">
-                <span className="bg-slate-700/50 px-2 py-1 rounded-md">
-                  {(currentDisplayFile.size / (1024 * 1024)).toFixed(2)} MB
-                </span>
-                {currentDisplayFile.duration && (
-                  <span className="bg-slate-700/50 px-2 py-1 rounded-md">
-                    {formatDuration(currentDisplayFile.duration)}
-                  </span>
-                )}
-              </div>
-            </>
+              <p className="text-xs text-stone-500 font-mono">
+                {displayFile.size ? `${(displayFile.size / (1024 * 1024)).toFixed(2)} MB` : 'Ready'}
+                {displayFile.duration ? ` · ${formatDuration(displayFile.duration)}` : ''}
+              </p>
+            </div>
+          </div>
+          {onFileCleared && (
+            <button
+              type="button"
+              onClick={onFileCleared}
+              className="p-1.5 rounded-lg text-stone-500 hover:text-red-600 hover:bg-white transition-colors cursor-pointer shrink-0"
+              aria-label="Remove file"
+            >
+              <IconXCircle className="w-5 h-5" />
+            </button>
           )}
         </div>
       )}
+
       {error && (
-        <div className="mt-3 p-3 bg-red-900/20 border border-red-500/30 rounded-xl animate-shake">
-          <p className="text-red-400 text-sm text-center font-medium">{error}</p>
-        </div>
+        <p className="mt-2 text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+          {error}
+        </p>
       )}
     </div>
   );

@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "start": "node server.mjs",
     "preview": "vite preview",
     "test": "jest",
     "deploy": "npm run build && npx firebase deploy --only hosting",
@@ -13,6 +14,7 @@
     "format": "prettier --write ."
   },
   "dependencies": {
+    "@breezystack/lamejs": "^1.2.7",
     "@google/genai": "^1.4.0",
     "@paystack/inline-js": "^2.22.7",
     "audiobuffer-to-wav": "^1.0.0",
