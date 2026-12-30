@@ -11,13 +11,19 @@ import {
   Genre,
   PlanTier,
   ProFeatureId,
+  ServerEntitlements,
 } from '../types';
 import { createBaseMasteringSettings } from '../services/masteringPresets';
-import { hasFeatureAccess, PRO_FEATURES, promotePlanTier } from '../services/entitlements';
+import { hasFeatureAccess } from '../services/entitlements';
+import {
+  consumeExportCreditsOnServer,
+  fetchServerEntitlements,
+  unlockFeatureOnServer,
+} from '../services/entitlementsApi';
 import {
   FirebaseAuthIdentity,
+  getFirebaseIdToken,
   isFirebaseConfigured,
-  loadUserStateFromFirestore,
   sendPasswordResetFirebase,
   signInWithEmailFirebase,
   signInWithGoogleFirebase,
@@ -27,15 +33,11 @@ import {
   syncUserStateToFirestore,
 } from '../services/firebaseAuthService';
 
+// Non-entitlement UI history only. Credits, plan, and unlocks are NEVER read from localStorage.
 const STORAGE_KEYS = {
-  USER: 'afromaster_user_v2',
   PROJECTS: 'afromaster_projects_v2',
-  CREDITS: 'afromaster_credits_v2',
   TRANSACTIONS: 'afromaster_txns_v2',
-  UNLOCKED_FEATURES: 'afromaster_pro_unlocks_v1',
 };
-
-const INITIAL_TRIAL_CREDITS = 0;
 
 interface AppContextType {
   currentPage: AppPage;
@@ -74,14 +76,15 @@ interface AppContextType {
   signUpWithEmailPassword: (name: string, email: string, password: string) => Promise<void>;
   resetPassword: (email: string) => Promise<void>;
   signOut: () => void;
+  refreshEntitlements: () => Promise<void>;
   recordPurchase: (
     txn: PaymentTransaction,
     tierOrUpgrade?: boolean | PlanTier,
     billingCycle?: 'one_time' | 'monthly'
   ) => void;
   hasProAccess: (featureId: ProFeatureId) => boolean;
-  unlockFeatureWithCredits: (featureId: ProFeatureId) => boolean;
-  consumeCreditsForExport: (exportKey: string, trackCount: number) => boolean;
+  unlockFeatureWithCredits: (featureId: ProFeatureId) => Promise<boolean>;
+  consumeCreditsForExport: (exportKey: string, trackCount: number) => Promise<boolean>;
   isExportUnlocked: (exportKey: string) => boolean;
   resetSession: () => void;
 
@@ -92,29 +95,6 @@ interface AppContextType {
 }
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
-
-function loadStoredUser(): UserProfile | null {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEYS.USER);
-    if (!raw) return null;
-    return JSON.parse(raw) as UserProfile;
-  } catch {
-    return null;
-  }
-}
-
-function loadStoredCredits(storedUser: UserProfile | null): number {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEYS.CREDITS);
-    if (raw !== null) {
-      const parsed = parseInt(raw, 10);
-      if (!isNaN(parsed) && parsed >= 0) return parsed;
-    }
-  } catch {
-    // Ignore
-  }
-  return storedUser?.credits ?? INITIAL_TRIAL_CREDITS;
-}
 
 function loadStoredProjects(): MasteredTrackInfo[] {
   try {
@@ -131,17 +111,6 @@ function loadStoredTransactions(): PaymentTransaction[] {
     const raw = localStorage.getItem(STORAGE_KEYS.TRANSACTIONS);
     if (!raw) return [];
     return JSON.parse(raw) as PaymentTransaction[];
-  } catch {
-    return [];
-  }
-}
-
-function loadStoredProUnlocks(): ProFeatureId[] {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEYS.UNLOCKED_FEATURES);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as ProFeatureId[]) : [];
   } catch {
     return [];
   }
@@ -260,52 +229,75 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [masteringVariations, setMasteringVariations] = useState<MasteringVariation[]>([]);
   const [activeVariationId, setActiveVariationId] = useState<string>('balanced');
 
-  const initialUser = loadStoredUser();
-  const [user, setUser] = useState<UserProfile | null>(initialUser);
-  const [credits, setCredits] = useState<number>(() => loadStoredCredits(initialUser));
+  // Authoritative entitlement state starts strictly at zero/free; never hydrated from localStorage
+  const [user, setUser] = useState<UserProfile | null>(null);
+  const [credits, setCredits] = useState<number>(0);
   const [transactions, setTransactions] = useState<PaymentTransaction[]>(() => loadStoredTransactions());
   const [unlockedExportIds, setUnlockedExportIds] = useState<string[]>([]);
-  const [unlockedProFeatures, setUnlockedProFeatures] = useState<ProFeatureId[]>(() =>
-    loadStoredProUnlocks()
-  );
+  const [unlockedProFeatures, setUnlockedProFeatures] = useState<ProFeatureId[]>([]);
 
-  const apiKey =
-    (typeof process !== 'undefined' && (process.env?.API_KEY || process.env?.GEMINI_API_KEY)) ||
-    undefined;
-
+  const apiKey = undefined;
   const firebaseConfigured = isFirebaseConfigured();
   const userTier: PlanTier = user?.plan || 'free';
 
+  const applyServerEntitlements = useCallback((ent: ServerEntitlements) => {
+    setCredits(Math.max(0, Math.floor(ent.credits)));
+    setUnlockedProFeatures(Array.isArray(ent.unlockedProFeatures) ? ent.unlockedProFeatures : []);
+    setUnlockedExportIds(Array.isArray(ent.unlockedExports) ? ent.unlockedExports : []);
+    setUser((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        credits: Math.max(0, Math.floor(ent.credits)),
+        plan: ent.plan || 'free',
+        subscriptionBilling: ent.subscriptionBilling || 'pack',
+        subscriptionRenewsAt: ent.subscriptionRenewsAt,
+      };
+    });
+  }, []);
+
+  const refreshEntitlements = useCallback(async () => {
+    const idToken = await getFirebaseIdToken();
+    if (!idToken) {
+      setCredits(0);
+      setUnlockedProFeatures([]);
+      setUnlockedExportIds([]);
+      return;
+    }
+    const res = await fetchServerEntitlements(idToken);
+    if (res.ok && res.entitlements) {
+      applyServerEntitlements(res.entitlements);
+    }
+  }, [applyServerEntitlements]);
+
   const applyFirebaseIdentity = useCallback(
     async (identity: FirebaseAuthIdentity) => {
-      const cloud = await loadUserStateFromFirestore(identity.uid);
-      setUser((prev) => {
-        const mergedPlan = promotePlanTier(prev?.plan || 'free', cloud?.plan || 'free');
-        const nextCredits =
-          cloud?.credits !== undefined ? Math.max(credits, cloud.credits) : credits;
-        return {
-          uid: identity.uid,
-          name: identity.name,
-          email: identity.email,
-          avatarUrl: identity.avatarUrl,
-          authProvider: identity.provider,
-          credits: nextCredits,
-          plan: mergedPlan,
-          subscriptionBilling: cloud?.subscriptionBilling || prev?.subscriptionBilling,
-          subscriptionRenewsAt: cloud?.subscriptionRenewsAt || prev?.subscriptionRenewsAt,
-        };
+      setUser({
+        uid: identity.uid,
+        name: identity.name,
+        email: identity.email,
+        avatarUrl: identity.avatarUrl,
+        authProvider: identity.provider,
+        credits: 0,
+        plan: 'free',
+        subscriptionBilling: 'pack',
       });
+      setCredits(0);
+      setUnlockedProFeatures([]);
+      setUnlockedExportIds([]);
 
-      if (cloud?.credits !== undefined) {
-        setCredits((prev) => Math.max(prev, cloud.credits!));
+      const idToken = await getFirebaseIdToken();
+      if (idToken) {
+        const res = await fetchServerEntitlements(idToken);
+        if (res.ok && res.entitlements) {
+          applyServerEntitlements(res.entitlements);
+        }
       }
-      if (cloud?.unlockedProFeatures && cloud.unlockedProFeatures.length > 0) {
-        setUnlockedProFeatures((prev) =>
-          Array.from(new Set([...prev, ...cloud.unlockedProFeatures!]))
-        );
-      }
+
+      // Profile display name sync only (never modifies credits, plan, or unlocks)
+      syncUserStateToFirestore(identity.uid, identity.email, identity.name, {}).catch(() => {});
     },
-    [credits]
+    [applyServerEntitlements]
   );
 
   // Subscribe to Firebase Auth state (persists Google & Email sign-ins across page reloads)
@@ -315,53 +307,20 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       if (identity) {
         applyFirebaseIdentity(identity);
       } else {
-        setUser((prev) => (prev?.uid ? null : prev));
+        setUser(null);
+        setCredits(0);
+        setUnlockedProFeatures([]);
+        setUnlockedExportIds([]);
       }
     });
     return () => unsub();
-  }, [firebaseConfigured]);
-
-  // Best-effort sync of credits, plan, and pro unlocks to Firestore for Firebase-authenticated users
-  useEffect(() => {
-    if (!firebaseConfigured || !user?.uid) return;
-    syncUserStateToFirestore(user.uid, user.email, user.name, {
-      credits,
-      plan: user.plan,
-      subscriptionBilling: user.subscriptionBilling,
-      subscriptionRenewsAt: user.subscriptionRenewsAt,
-      unlockedProFeatures,
-    });
-  }, [firebaseConfigured, user?.uid, user?.plan, user?.subscriptionBilling, credits, unlockedProFeatures]);
+  }, [firebaseConfigured, applyFirebaseIdentity]);
 
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, [currentPage, activeBlogSlug, activeLegalSection]);
 
-  // Persist user profile & synced credits
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEYS.CREDITS, String(credits));
-      if (user) {
-        const synced = { ...user, credits };
-        localStorage.setItem(STORAGE_KEYS.USER, JSON.stringify(synced));
-      } else {
-        localStorage.removeItem(STORAGE_KEYS.USER);
-      }
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [user, credits]);
-
-  // Persist unlocked pro features
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEYS.UNLOCKED_FEATURES, JSON.stringify(unlockedProFeatures));
-    } catch {
-      // Ignore
-    }
-  }, [unlockedProFeatures]);
-
-  // Persist transaction receipts
+  // Persist transaction receipt display history only (never used for credits or unlocks)
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEYS.TRANSACTIONS, JSON.stringify(transactions.slice(0, 50)));
@@ -392,22 +351,19 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     setUserProjects((prev) => prev.filter((p) => p.id !== id));
   }, []);
 
-  const signIn = useCallback(
-    (name: string, email: string) => {
-      setUser((prev) => ({
-        uid: prev?.uid,
-        name: name.trim() || email.split('@')[0] || 'Artist',
-        email: email.trim(),
-        avatarUrl: prev?.avatarUrl,
-        authProvider: 'local',
-        credits,
-        plan: prev?.plan ?? 'free',
-        subscriptionBilling: prev?.subscriptionBilling,
-        subscriptionRenewsAt: prev?.subscriptionRenewsAt,
-      }));
-    },
-    [credits]
-  );
+  const signIn = useCallback((name: string, email: string) => {
+    // Local profile display only; credits and plan remain strictly 0 / free without server verification
+    setUser({
+      name: name.trim() || email.split('@')[0] || 'Artist',
+      email: email.trim(),
+      authProvider: 'local',
+      credits: 0,
+      plan: 'free',
+    });
+    setCredits(0);
+    setUnlockedProFeatures([]);
+    setUnlockedExportIds([]);
+  }, []);
 
   const signInWithGoogle = useCallback(async () => {
     const identity = await signInWithGoogleFirebase();
@@ -437,53 +393,32 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const signOut = useCallback(() => {
     signOutFirebase().catch(() => {});
     setUser(null);
+    setCredits(0);
+    setUnlockedProFeatures([]);
+    setUnlockedExportIds([]);
     setCurrentPage(AppPage.LANDING);
-  }, []);
+  }, [setCurrentPage]);
 
   const recordPurchase = useCallback(
     (
       txn: PaymentTransaction,
-      tierOrUpgrade: boolean | PlanTier = false,
+      _tierOrUpgrade: boolean | PlanTier = false,
       billingCycle: 'one_time' | 'monthly' = 'one_time'
     ) => {
-      const incomingTier: PlanTier =
-        typeof tierOrUpgrade === 'string'
-          ? tierOrUpgrade
-          : tierOrUpgrade
-          ? 'pro'
-          : txn.tierGranted || 'free';
+      // Never grant credits or upgrade plan unless verified by the server
+      if (!txn.verifiedByServer) {
+        return;
+      }
 
-      const nextRenewal =
-        billingCycle === 'monthly'
-          ? new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString()
-          : undefined;
+      setTransactions((prev) => [{ ...txn, billingCycle }, ...prev]);
 
-      setCredits((prev) => prev + txn.creditsAdded);
-      setTransactions((prev) => [{ ...txn, billingCycle, tierGranted: incomingTier }, ...prev]);
-      setUser((prev) => {
-        const nextPlan = promotePlanTier(prev?.plan || 'free', incomingTier);
-        if (prev) {
-          return {
-            ...prev,
-            credits: prev.credits + txn.creditsAdded,
-            plan: nextPlan,
-            subscriptionBilling:
-              billingCycle === 'monthly' ? 'monthly' : prev.subscriptionBilling || 'pack',
-            subscriptionRenewsAt: nextRenewal || prev.subscriptionRenewsAt,
-          };
-        }
-        return {
-          name: txn.email.split('@')[0] || 'Artist',
-          email: txn.email,
-          authProvider: 'local',
-          credits: INITIAL_TRIAL_CREDITS + txn.creditsAdded,
-          plan: nextPlan,
-          subscriptionBilling: billingCycle === 'monthly' ? 'monthly' : 'pack',
-          subscriptionRenewsAt: nextRenewal,
-        };
-      });
+      if (txn.entitlements) {
+        applyServerEntitlements(txn.entitlements);
+      } else {
+        refreshEntitlements().catch(() => {});
+      }
     },
-    []
+    [applyServerEntitlements, refreshEntitlements]
   );
 
   const hasProAccess = useCallback(
@@ -494,15 +429,18 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   );
 
   const unlockFeatureWithCredits = useCallback(
-    (featureId: ProFeatureId): boolean => {
+    async (featureId: ProFeatureId): Promise<boolean> => {
       if (hasFeatureAccess(featureId, userTier, unlockedProFeatures)) return true;
-      const cost = PRO_FEATURES[featureId]?.creditCost ?? 1;
-      if (credits < cost) return false;
-      setCredits((prev) => Math.max(0, prev - cost));
-      setUnlockedProFeatures((prev) => (prev.includes(featureId) ? prev : [...prev, featureId]));
-      return true;
+      const idToken = await getFirebaseIdToken();
+      if (!idToken) return false;
+
+      const result = await unlockFeatureOnServer(idToken, featureId);
+      if (result.entitlements) {
+        applyServerEntitlements(result.entitlements);
+      }
+      return result.ok;
     },
-    [credits, userTier, unlockedProFeatures]
+    [userTier, unlockedProFeatures, applyServerEntitlements]
   );
 
   const isExportUnlocked = useCallback(
@@ -511,15 +449,18 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   );
 
   const consumeCreditsForExport = useCallback(
-    (exportKey: string, trackCount: number): boolean => {
+    async (exportKey: string, trackCount: number): Promise<boolean> => {
       if (unlockedExportIds.includes(exportKey)) return true;
-      const cost = Math.max(1, trackCount);
-      if (credits < cost) return false;
-      setCredits((prev) => Math.max(0, prev - cost));
-      setUnlockedExportIds((prev) => [...prev, exportKey]);
-      return true;
+      const idToken = await getFirebaseIdToken();
+      if (!idToken) return false;
+
+      const result = await consumeExportCreditsOnServer(idToken, exportKey, trackCount);
+      if (result.entitlements) {
+        applyServerEntitlements(result.entitlements);
+      }
+      return result.ok;
     },
-    [credits, unlockedExportIds]
+    [unlockedExportIds, applyServerEntitlements]
   );
 
   const resetSession = useCallback(() => {
@@ -530,7 +471,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     setMasteredTrackInfo(null);
     setMasteringSettings(createBaseMasteringSettings(Genre.AFROBEATS));
     setCurrentPage(AppPage.UPLOAD);
-  }, []);
+  }, [setCurrentPage]);
 
   const leadTrack = projectTracks.find((t) => t.id === leadTrackId) || projectTracks[0] || null;
   const originalAudioBuffer = leadTrack?.audioBuffer || null;
@@ -576,6 +517,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         signUpWithEmailPassword,
         resetPassword,
         signOut,
+        refreshEntitlements,
         recordPurchase,
         hasProAccess,
         unlockFeatureWithCredits,

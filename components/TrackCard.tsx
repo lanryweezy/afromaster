@@ -17,14 +17,14 @@ const TrackCard: React.FC<TrackCardProps> = ({ track }) => {
   const isDemo = track.name.toLowerCase().includes('demo');
   const unlocked = isDemo || isExportUnlocked(exportKey);
 
-  const handleDownload = () => {
+  const handleDownload = async () => {
     if (!track.masteredBuffer) return;
     if (!unlocked) {
       if (credits < 1) {
         setCurrentPage(AppPage.BUY_CREDITS);
         return;
       }
-      const ok = consumeCreditsForExport(exportKey, 1);
+      const ok = await consumeCreditsForExport(exportKey, 1);
       if (!ok) {
         setCurrentPage(AppPage.BUY_CREDITS);
         return;

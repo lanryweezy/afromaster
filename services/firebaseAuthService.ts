@@ -48,6 +48,7 @@ export interface CloudUserState {
   subscriptionBilling?: 'monthly' | 'pack';
   subscriptionRenewsAt?: string;
   unlockedProFeatures?: ProFeatureId[];
+  unlockedExports?: string[];
 }
 
 export enum OperationType {
@@ -285,6 +286,16 @@ export function subscribeToFirebaseAuth(
   });
 }
 
+export async function getFirebaseIdToken(forceRefresh = false): Promise<string | null> {
+  const fb = ensureFirebase();
+  if (!fb || !fb.auth.currentUser) return null;
+  try {
+    return await fb.auth.currentUser.getIdToken(forceRefresh);
+  } catch {
+    return null;
+  }
+}
+
 export async function loadUserStateFromFirestore(uid: string): Promise<CloudUserState | null> {
   const fb = ensureFirebase();
   if (!fb || !uid) return null;
@@ -301,9 +312,9 @@ export async function loadUserStateFromFirestore(uid: string): Promise<CloudUser
 
 export async function syncUserStateToFirestore(
   uid: string,
-  email: string,
+  _email: string,
   name: string,
-  state: CloudUserState
+  _state: CloudUserState
 ): Promise<void> {
   const fb = ensureFirebase();
   if (!fb || !uid) return;
@@ -321,7 +332,7 @@ export async function syncUserStateToFirestore(
   try {
     const existing = await getDoc(docRef);
     if (!existing.exists()) {
-      // Initial client creation strictly uses safe free-tier starter defaults (server Admin SDK handles paid credit grants)
+      // Initial profile creation uses safe zero-entitlement defaults (all paid grants & deductions happen server-side)
       await setDoc(docRef, {
         uid,
         email: authUser.email,
@@ -331,27 +342,24 @@ export async function syncUserStateToFirestore(
         subscriptionBilling: 'pack',
         subscriptionRenewsAt: null,
         unlockedProFeatures: [],
+        unlockedExports: [],
         updatedAt: serverTimestamp(),
       });
       return;
     }
 
-    // Subsequent client updates only touch owner-mutable fields (name, credit consumption, updatedAt)
-    const serverData = existing.data() as CloudUserState & { name?: string };
-    const serverCredits = typeof serverData.credits === 'number' ? Math.floor(serverData.credits) : 0;
-    const desiredCredits =
-      typeof state.credits === 'number' ? Math.max(0, Math.floor(state.credits)) : serverCredits;
-    const nextCredits = Math.min(serverCredits, desiredCredits);
-
-    await setDoc(
-      docRef,
-      {
-        name: cleanName || serverData.name || 'Studio Artist',
-        credits: nextCredits,
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
+    // Never allow client writes to credits, plan, or unlocks; only update display name
+    const serverData = existing.data() as { name?: string };
+    if (cleanName && cleanName !== serverData.name) {
+      await setDoc(
+        docRef,
+        {
+          name: cleanName,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+    }
   } catch (err) {
     logFirestoreError(fb.auth, err, OperationType.WRITE, path);
   }

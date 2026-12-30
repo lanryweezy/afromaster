@@ -44,8 +44,8 @@ const ProFeatureGateModal: React.FC<ProFeatureGateModalProps> = ({
   const starterPack = CREDIT_PLANS[0];
   const proPack = CREDIT_PLANS.find((p) => p.id === 'pro-studio') || CREDIT_PLANS[2];
 
-  const handleUnlockWithCredits = () => {
-    const ok = unlockFeatureWithCredits(featureId);
+  const handleUnlockWithCredits = async () => {
+    const ok = await unlockFeatureWithCredits(featureId);
     if (ok) {
       setStatusMessage(null);
       onUnlocked?.(featureId);

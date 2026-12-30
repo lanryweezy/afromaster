@@ -208,7 +208,7 @@ const DownloadMasterPage: React.FC = () => {
     setTimeout(() => URL.revokeObjectURL(url), 1200);
   };
 
-  const ensureCreditsUnlocked = (): boolean => {
+  const ensureCreditsUnlocked = async (): Promise<boolean> => {
     setPaymentMessage(null);
     analyticsService.trackDownloadClicked(exportFormat, hasEnoughCredits);
     if (alreadyUnlocked) return true;
@@ -217,7 +217,7 @@ const DownloadMasterPage: React.FC = () => {
       setIsCreditPickerOpen(true);
       return false;
     }
-    const ok = consumeCreditsForExport(exportKey, projectTracks.length);
+    const ok = await consumeCreditsForExport(exportKey, projectTracks.length);
     if (!ok) {
       setPendingAutoDownload(true);
       setIsCreditPickerOpen(true);
@@ -276,7 +276,7 @@ const DownloadMasterPage: React.FC = () => {
   };
 
   const handleExportPrimary = async () => {
-    if (!ensureCreditsUnlocked()) return;
+    if (!(await ensureCreditsUnlocked())) return;
     setIsExporting(true);
     try {
       const slug = selectedVariation.name.replace(/\s+/g, '_');
@@ -337,7 +337,7 @@ const DownloadMasterPage: React.FC = () => {
       setGatedFeature('album_sequencer');
       return;
     }
-    if (!ensureCreditsUnlocked()) return;
+    if (!(await ensureCreditsUnlocked())) return;
 
     setIsExporting(true);
     setExportStatus('Rendering sequenced album...');
@@ -372,7 +372,7 @@ const DownloadMasterPage: React.FC = () => {
   };
 
   const handleExportPromoAudio = async () => {
-    if (!ensureCreditsUnlocked()) return;
+    if (!(await ensureCreditsUnlocked())) return;
     setPromoError(null);
     setIsExporting(true);
     setExportStatus('Creating 30s promo audio clip...');
@@ -398,7 +398,7 @@ const DownloadMasterPage: React.FC = () => {
   };
 
   const handleRenderPromoVideo = async () => {
-    if (!ensureCreditsUnlocked()) return;
+    if (!(await ensureCreditsUnlocked())) return;
     setPromoError(null);
     setIsRenderingPromo(true);
     setPromoProgress(2);

@@ -325,6 +325,16 @@ export interface UserProfile {
   subscriptionRenewsAt?: string;
 }
 
+export interface ServerEntitlements {
+  uid: string;
+  credits: number;
+  plan: PlanTier;
+  unlockedProFeatures: ProFeatureId[];
+  unlockedExports: string[];
+  subscriptionBilling?: 'monthly' | 'pack';
+  subscriptionRenewsAt?: string;
+}
+
 export interface PaymentTransaction {
   id: string;
   reference: string;
@@ -338,4 +348,5 @@ export interface PaymentTransaction {
   verifiedByServer: boolean;
   billingCycle?: 'one_time' | 'monthly';
   tierGranted?: PlanTier;
+  entitlements?: ServerEntitlements;
 }

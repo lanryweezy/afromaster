@@ -88,6 +88,7 @@ const PaystackCheckoutModal: React.FC<PaystackCheckoutModalProps> = ({
           verifiedByServer: result.verifiedByServer,
           billingCycle: plan.billingCycle,
           tierGranted: plan.tierGrant,
+          entitlements: result.entitlements,
         };
         onPaymentComplete(txn, plan);
       },

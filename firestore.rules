@@ -68,6 +68,11 @@ service cloud.firestore {
         ]);
     }
 
+    function isValidUnlockedExports(exportsList) {
+      return !('unlockedExports' in exportsList)
+        || (exportsList.unlockedExports is list && exportsList.unlockedExports.size() <= 500);
+    }
+
     function isValidUser(data, userId) {
       return data.keys().hasAll([
           'uid',
@@ -88,6 +93,7 @@ service cloud.firestore {
           'subscriptionBilling',
           'subscriptionRenewsAt',
           'unlockedProFeatures',
+          'unlockedExports',
           'updatedAt'
         ])
         && data.uid is string
@@ -105,6 +111,7 @@ service cloud.firestore {
         && isValidBilling(data.subscriptionBilling)
         && isValidRenewDate(data)
         && isValidUnlockedFeatures(data.unlockedProFeatures)
+        && isValidUnlockedExports(data)
         && data.updatedAt is timestamp
         && data.updatedAt == request.time;
     }
@@ -114,7 +121,8 @@ service cloud.firestore {
         && data.plan == 'free'
         && data.subscriptionBilling == 'pack'
         && (!('subscriptionRenewsAt' in data) || data.subscriptionRenewsAt == null)
-        && data.unlockedProFeatures.size() == 0;
+        && data.unlockedProFeatures.size() == 0
+        && (!('unlockedExports' in data) || data.unlockedExports.size() == 0);
     }
 
     function areEntitlementFieldsImmutable(userId) {
@@ -122,17 +130,17 @@ service cloud.firestore {
         && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
           'uid',
           'email',
+          'credits',
           'plan',
           'subscriptionBilling',
           'subscriptionRenewsAt',
-          'unlockedProFeatures'
+          'unlockedProFeatures',
+          'unlockedExports'
         ])
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'name',
-          'credits',
           'updatedAt'
-        ])
-        && request.resource.data.credits <= resource.data.get('credits', 0);
+        ]);
     }
 
     match /users/{userId} {

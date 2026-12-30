@@ -1,6 +1,7 @@
 import PaystackPop from '@paystack/inline-js';
 
-import { PlanTier } from '../types';
+import { PlanTier, ServerEntitlements } from '../types';
+import { getFirebaseIdToken } from './firebaseAuthService';
 
 export type SupportedCurrency = 'NGN' | 'USD';
 export type BillingCycle = 'one_time' | 'monthly';
@@ -99,13 +100,17 @@ export interface PaystackTransactionResult {
   status?: string;
   message?: string;
   verifiedByServer: boolean;
+  entitlements?: ServerEntitlements;
 }
 
 export interface PaymentRequest {
   email: string;
   customerName?: string;
+  uid?: string;
   plan: CreditPlan;
   currency: SupportedCurrency;
+  getIdToken?: () => Promise<string | null>;
+  hostnameOverride?: string;
   onLoad?: () => void;
   onSuccess: (result: PaystackTransactionResult) => void;
   onCancel: () => void;
@@ -146,6 +151,42 @@ export function getPaystackKeyMode(): 'live' | 'test' | 'unconfigured' {
   return 'unconfigured';
 }
 
+export function isLocalDevHostname(hostname?: string): boolean {
+  const host = (
+    hostname !== undefined
+      ? hostname
+      : typeof window !== 'undefined'
+      ? window.location?.hostname || ''
+      : ''
+  )
+    .trim()
+    .toLowerCase();
+  return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+}
+
+/**
+ * Resolves the server verification URL.
+ * On any deployed (non-local) origin, server verification is ALWAYS enforced and never skipped.
+ */
+export function resolvePaymentVerifyUrl(hostname?: string): string {
+  const configuredUrl = (
+    (typeof process !== 'undefined' && process.env?.VITE_PAYMENT_VERIFY_URL) ||
+    ''
+  ).trim();
+  if (configuredUrl) return configuredUrl;
+
+  const isLocal = isLocalDevHostname(hostname);
+  if (!isLocal) {
+    return '/api/paystack/verify';
+  }
+
+  if (getPaystackKeyMode() === 'live') {
+    return '/api/paystack/verify';
+  }
+
+  return '';
+}
+
 export function isValidEmail(email: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
 }
@@ -159,53 +200,74 @@ export function generatePaymentReference(planId: string): string {
   return `AFRO-${safePlan}-${Date.now()}-${rand}`;
 }
 
-async function verifyTransactionWithServer(
+export async function verifyTransactionWithServer(
   reference: string,
   plan: CreditPlan,
   email: string,
   amountMinor: number,
   currency: SupportedCurrency,
-  uid?: string
-): Promise<{ ok: boolean; verifiedByServer: boolean; message?: string }> {
-  const configuredUrl =
-    (typeof process !== 'undefined' && process.env?.VITE_PAYMENT_VERIFY_URL) || '';
-  const keyMode = getPaystackKeyMode();
-  const verifyUrl =
-    configuredUrl ||
-    (keyMode === 'live' && typeof window !== 'undefined' ? '/api/paystack/verify' : '');
-
+  options: {
+    getIdToken?: () => Promise<string | null>;
+    hostnameOverride?: string;
+  } = {}
+): Promise<{
+  ok: boolean;
+  verifiedByServer: boolean;
+  entitlements?: ServerEntitlements;
+  message?: string;
+}> {
+  const verifyUrl = resolvePaymentVerifyUrl(options.hostnameOverride);
   if (!verifyUrl) {
-    return { ok: true, verifiedByServer: false };
+    return {
+      ok: false,
+      verifiedByServer: false,
+      message: 'Server payment verification endpoint is required.',
+    };
+  }
+
+  const tokenFn = options.getIdToken || (() => getFirebaseIdToken());
+  const idToken = await tokenFn();
+  if (!idToken) {
+    return {
+      ok: false,
+      verifiedByServer: false,
+      message: `Please sign in to verify your payment. Save reference: ${reference}`,
+    };
   }
 
   try {
     const res = await fetch(verifyUrl, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
       body: JSON.stringify({
         reference,
         planId: plan.id,
         email,
         amountMinor,
         currency,
-        uid,
       }),
     });
 
-    if (res.status === 503 && !configuredUrl) {
-      // Server secret not yet set while testing; allow local flow gracefully
-      return { ok: true, verifiedByServer: false };
-    }
+    const payload = (await res.json().catch(() => ({}))) as {
+      verified?: boolean;
+      success?: boolean;
+      message?: string;
+      entitlements?: ServerEntitlements;
+    };
 
     if (!res.ok) {
       return {
         ok: false,
         verifiedByServer: false,
-        message: `Server verification returned HTTP ${res.status}. Reference: ${reference}`,
+        message:
+          payload.message ||
+          `Server verification returned HTTP ${res.status}. Reference: ${reference}`,
       };
     }
 
-    const payload = (await res.json()) as { verified?: boolean; success?: boolean; message?: string };
     const verified = Boolean(payload.verified ?? payload.success);
     if (!verified) {
       return {
@@ -215,7 +277,11 @@ async function verifyTransactionWithServer(
       };
     }
 
-    return { ok: true, verifiedByServer: true };
+    return {
+      ok: true,
+      verifiedByServer: true,
+      entitlements: payload.entitlements,
+    };
   } catch (err) {
     return {
       ok: false,
@@ -238,11 +304,13 @@ export const initiatePaystackPayment = ({
   uid,
   plan,
   currency,
+  getIdToken,
+  hostnameOverride,
   onLoad,
   onSuccess,
   onCancel,
   onError,
-}: PaymentRequest & { uid?: string }): void => {
+}: PaymentRequest): void => {
   const publicKey = getPaystackPublicKey();
 
   if (!publicKey || (!publicKey.startsWith('pk_test_') && !publicKey.startsWith('pk_live_'))) {
@@ -258,67 +326,95 @@ export const initiatePaystackPayment = ({
     return;
   }
 
+  const verifyUrl = resolvePaymentVerifyUrl(hostnameOverride);
   const amountMinor = getPlanAmountMinor(plan, currency);
   const reference = generatePaymentReference(plan.id);
   const nameParts = (customerName || '').trim().split(/\s+/).filter(Boolean);
 
-  try {
-    const PaystackCtor = (PaystackPop as unknown as { default?: typeof PaystackPop }).default || PaystackPop;
-    const paystack = new PaystackCtor();
+  const launchTransaction = () => {
+    try {
+      const PaystackCtor = (PaystackPop as unknown as { default?: typeof PaystackPop }).default || PaystackPop;
+      const paystack = new PaystackCtor();
 
-    paystack.newTransaction({
-      key: publicKey,
-      email: trimmedEmail,
-      firstName: nameParts[0] || undefined,
-      lastName: nameParts.slice(1).join(' ') || undefined,
-      amount: amountMinor,
-      currency,
-      reference,
-      metadata: {
-        plan_id: plan.id,
-        credits: plan.credits,
-        uid: uid || undefined,
-        custom_fields: [
-          {
-            display_name: 'Package',
-            variable_name: 'package',
-            value: `Afromaster: ${plan.name} (${plan.credits} credits)`,
-          },
-        ],
-      },
-      onLoad: () => {
-        onLoad?.();
-      },
-      onSuccess: async (transaction: { id?: string | number; reference?: string; status?: string; message?: string }) => {
-        const ref = transaction?.reference || reference;
-        const verification = await verifyTransactionWithServer(
-          ref,
-          plan,
-          trimmedEmail,
-          amountMinor,
-          currency,
-          uid
-        );
-        if (!verification.ok) {
-          onError(verification.message || 'Payment verification failed.');
+      paystack.newTransaction({
+        key: publicKey,
+        email: trimmedEmail,
+        firstName: nameParts[0] || undefined,
+        lastName: nameParts.slice(1).join(' ') || undefined,
+        amount: amountMinor,
+        currency,
+        reference,
+        metadata: {
+          plan_id: plan.id,
+          credits: plan.credits,
+          uid: uid || undefined,
+          custom_fields: [
+            {
+              display_name: 'Package',
+              variable_name: 'package',
+              value: `Afromaster: ${plan.name} (${plan.credits} credits)`,
+            },
+          ],
+        },
+        onLoad: () => {
+          onLoad?.();
+        },
+        onSuccess: async (transaction: {
+          id?: string | number;
+          reference?: string;
+          status?: string;
+          message?: string;
+        }) => {
+          const ref = transaction?.reference || reference;
+          const verification = await verifyTransactionWithServer(
+            ref,
+            plan,
+            trimmedEmail,
+            amountMinor,
+            currency,
+            { getIdToken, hostnameOverride }
+          );
+          if (!verification.ok || !verification.verifiedByServer) {
+            onError(verification.message || 'Payment verification failed.');
+            return;
+          }
+          onSuccess({
+            id: transaction?.id,
+            reference: ref,
+            status: transaction?.status || 'success',
+            message: transaction?.message,
+            verifiedByServer: true,
+            entitlements: verification.entitlements,
+          });
+        },
+        onCancel: () => {
+          onCancel();
+        },
+        onError: (err: { message?: string }) => {
+          onError(err?.message || 'Paystack checkout encountered an error. Please try again.');
+        },
+      });
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Unable to initialize Paystack checkout.');
+    }
+  };
+
+  // Never open checkout without a verified auth session when server verification is required
+  if (verifyUrl) {
+    const tokenFn = getIdToken || (() => getFirebaseIdToken());
+    Promise.resolve(tokenFn())
+      .then((token) => {
+        if (!token) {
+          onError('Please sign in to your account before purchasing credits.');
           return;
         }
-        onSuccess({
-          id: transaction?.id,
-          reference: ref,
-          status: transaction?.status || 'success',
-          message: transaction?.message,
-          verifiedByServer: verification.verifiedByServer,
-        });
-      },
-      onCancel: () => {
-        onCancel();
-      },
-      onError: (err: { message?: string }) => {
-        onError(err?.message || 'Paystack checkout encountered an error. Please try again.');
-      },
-    });
-  } catch (err) {
-    onError(err instanceof Error ? err.message : 'Unable to initialize Paystack checkout.');
+        launchTransaction();
+      })
+      .catch(() => {
+        onError('Please sign in to your account before purchasing credits.');
+      });
+    return;
   }
+
+  onError('Server payment verification endpoint is required before checkout.');
 };
