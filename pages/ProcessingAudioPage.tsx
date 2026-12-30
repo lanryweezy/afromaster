@@ -65,53 +65,70 @@ const ProcessingAudioPage: React.FC = () => {
           })
           .catch(() => {});
 
-        // Still render all 3 variations in parallel across Web Workers for fast turnaround
-        const renderedVariations: MasteringVariation[] = await Promise.all(
-          variations.map(async (variation) => {
-            const projectBuffers: Record<string, AudioBuffer> = {};
-            const projectAnalyses: Record<string, AudioAnalysis> = {};
+        // Process one variation at a time on mobile / low-memory devices or long tracks to prevent phone OOM crashes
+        const totalDurationSec = projectTracks.reduce((sum, t) => sum + (t.duration || 0), 0);
+        const deviceMem =
+          typeof navigator !== 'undefined'
+            ? (navigator as unknown as { deviceMemory?: number }).deviceMemory
+            : undefined;
+        const isMobile =
+          typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+        const runSequential = isMobile || (deviceMem !== undefined && deviceMem <= 4) || totalDurationSec > 90;
 
-            for (let tIdx = 0; tIdx < projectTracks.length; tIdx++) {
-              const track = projectTracks[tIdx];
-              const cohesionRef =
-                projectTracks.length > 1 && track.id !== leadTrack.id
-                  ? leadTrack.analysis
-                  : variation.settings.referenceTrackAnalysis;
+        const renderOneVariation = async (variation: MasteringVariation): Promise<MasteringVariation> => {
+          const projectBuffers: Record<string, AudioBuffer> = {};
+          const projectAnalyses: Record<string, AudioAnalysis> = {};
 
-              const result = await processAudioWithAnalysis(
-                track.audioBuffer,
-                variation.settings,
-                cohesionRef,
-                track.isStemMode ? track.stems : undefined,
-                (_stage, pct) => {
-                  if (!isMountedRef.current) return;
-                  const trackProgress = Math.round(
-                    ((tIdx + pct / 100) / projectTracks.length) * 100
-                  );
-                  setProgressByVariation((prev) => ({
-                    ...prev,
-                    [variation.id]: Math.min(99, trackProgress),
-                  }));
-                }
-              );
+          for (let tIdx = 0; tIdx < projectTracks.length; tIdx++) {
+            const track = projectTracks[tIdx];
+            const cohesionRef =
+              projectTracks.length > 1 && track.id !== leadTrack.id
+                ? leadTrack.analysis
+                : variation.settings.referenceTrackAnalysis;
 
-              projectBuffers[track.id] = result.buffer;
-              projectAnalyses[track.id] = result.analysis;
-            }
+            const result = await processAudioWithAnalysis(
+              track.audioBuffer,
+              variation.settings,
+              cohesionRef,
+              track.isStemMode ? track.stems : undefined,
+              (_stage, pct) => {
+                if (!isMountedRef.current) return;
+                const trackProgress = Math.round(
+                  ((tIdx + pct / 100) / projectTracks.length) * 100
+                );
+                setProgressByVariation((prev) => ({
+                  ...prev,
+                  [variation.id]: Math.min(99, trackProgress),
+                }));
+              }
+            );
 
-            if (isMountedRef.current) {
-              setProgressByVariation((prev) => ({ ...prev, [variation.id]: 100 }));
-            }
+            projectBuffers[track.id] = result.buffer;
+            projectAnalyses[track.id] = result.analysis;
+          }
 
-            return {
-              ...variation,
-              projectBuffers,
-              projectAnalyses,
-              audioBuffer: projectBuffers[leadTrack.id],
-              analysis: projectAnalyses[leadTrack.id],
-            };
-          })
-        );
+          if (isMountedRef.current) {
+            setProgressByVariation((prev) => ({ ...prev, [variation.id]: 100 }));
+          }
+
+          return {
+            ...variation,
+            projectBuffers,
+            projectAnalyses,
+            audioBuffer: projectBuffers[leadTrack.id],
+            analysis: projectAnalyses[leadTrack.id],
+          };
+        };
+
+        let renderedVariations: MasteringVariation[];
+        if (runSequential) {
+          renderedVariations = [];
+          for (const variation of variations) {
+            renderedVariations.push(await renderOneVariation(variation));
+          }
+        } else {
+          renderedVariations = await Promise.all(variations.map(renderOneVariation));
+        }
 
         await Promise.race([reportPromise, new Promise((r) => setTimeout(r, 250))]);
         if (!isMountedRef.current) return;

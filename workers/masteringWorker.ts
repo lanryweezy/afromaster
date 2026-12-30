@@ -36,7 +36,8 @@ ctx.onmessage = (event: MessageEvent<WorkerRequestMessage>) => {
       (stage, progress) => {
         const msg: WorkerResponseMessage = { type: 'progress', jobId, stage, progress };
         ctx.postMessage(msg);
-      }
+      },
+      { inPlace: true }
     );
 
     const doneMsg: WorkerResponseMessage = {
