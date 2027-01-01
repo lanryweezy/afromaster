@@ -11,6 +11,7 @@ import {
   formatPerTrackPrice,
 } from '../services/paymentService';
 import { IconCheckCircle } from '../constants';
+import { buildWhatsAppSupportUrl } from '../utils/supportLinks';
 import pricingBackdropImg from '../src/assets/images/pricing-studio-backdrop.webp';
 
 const BuyCreditsPage: React.FC = () => {
@@ -141,6 +142,26 @@ const BuyCreditsPage: React.FC = () => {
             ))}
           </div>
         </div>
+      </div>
+
+      {/* Direct WhatsApp Billing Support */}
+      <div className="mb-6 p-4 rounded-xl bg-emerald-50/75 border border-emerald-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <p className="text-sm font-semibold text-[#141413]">
+            Need help with Bank Transfer, USSD, or bulk studio credits?
+          </p>
+          <p className="text-xs text-stone-600 mt-0.5">
+            Message our support desk directly on WhatsApp and we will resolve it fast.
+          </p>
+        </div>
+        <a
+          href={buildWhatsAppSupportUrl('buying Afromaster credits')}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center justify-center px-4 py-2 rounded-lg bg-[#141413] hover:bg-stone-800 text-white text-xs font-semibold transition-colors shrink-0"
+        >
+          Chat on WhatsApp
+        </a>
       </div>
 
       {/* Recent Receipts */}

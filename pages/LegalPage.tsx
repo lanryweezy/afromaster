@@ -3,6 +3,7 @@ import { useAppContext } from '../contexts/AppContext';
 import { AppPage, LegalSection } from '../types';
 import Button from '../components/Button';
 import { IconArrowLeft, IconCheckCircle } from '../constants';
+import { buildWhatsAppSupportUrl } from '../utils/supportLinks';
 
 const TABS: Array<{ id: LegalSection; label: string }> = [
   { id: 'terms', label: 'Terms of Service' },
@@ -195,6 +196,26 @@ const LegalPage: React.FC = () => {
                 <p className="text-sm text-stone-600 mt-1.5">
                   Need help with a payment, missing credits, or a track export? Reach out directly and we will sort it out quickly.
                 </p>
+              </div>
+
+              <div className="p-4 rounded-xl bg-emerald-50/75 border border-emerald-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <p className="text-xs font-mono uppercase text-emerald-800">WhatsApp Support</p>
+                  <p className="text-sm font-semibold text-[#141413] mt-0.5">
+                    Fast help with transfers, credits &amp; exports
+                  </p>
+                  <p className="text-xs text-stone-600 mt-0.5">
+                    Send your Paystack reference or track question directly on WhatsApp
+                  </p>
+                </div>
+                <a
+                  href={buildWhatsAppSupportUrl('my Afromaster account or payment')}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center justify-center px-4 py-2 rounded-lg bg-emerald-800 hover:bg-emerald-900 text-white text-xs font-semibold transition-colors"
+                >
+                  Chat on WhatsApp
+                </a>
               </div>
 
               <div className="p-4 rounded-xl bg-surface border border-hairline flex flex-col sm:flex-row sm:items-center justify-between gap-3">

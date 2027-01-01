@@ -4,9 +4,14 @@ import { AppPage } from '../types';
 import { IconWaveform, IconMenu, IconX, IconLogout } from '../constants';
 import Button from './Button';
 
-const WEBSITE_LINKS: Array<{ label: string; targetId?: string; isBlog?: boolean }> = [
+const WEBSITE_LINKS: Array<{
+  label: string;
+  targetId?: string;
+  isBlog?: boolean;
+  isTools?: boolean;
+}> = [
   { label: 'Demo', targetId: 'demo' },
-  { label: 'How it works', targetId: 'how-it-works' },
+  { label: 'Free Tools', isTools: true },
   { label: 'Pricing', targetId: 'pricing' },
   { label: 'Blog', isBlog: true },
 ];
@@ -15,6 +20,7 @@ const Header: React.FC = () => {
   const {
     setCurrentPage,
     openBlog,
+    openTool,
     isAuthenticated,
     user,
     userTier,
@@ -28,20 +34,34 @@ const Header: React.FC = () => {
   const isWebsiteView =
     currentPage === AppPage.LANDING ||
     currentPage === AppPage.BLOG ||
-    currentPage === AppPage.LEGAL;
+    currentPage === AppPage.LEGAL ||
+    currentPage === AppPage.TOOLS;
 
   const navigate = (page: AppPage) => {
     setCurrentPage(page);
     setMobileOpen(false);
   };
 
-  const handleWebsiteLink = (item: { label: string; targetId?: string; isBlog?: boolean }) => {
+  const handleWebsiteLink = (item: {
+    label: string;
+    targetId?: string;
+    isBlog?: boolean;
+    isTools?: boolean;
+  }) => {
     setMobileOpen(false);
     if (item.isBlog) {
       if (openBlog) {
         openBlog();
       } else {
         setCurrentPage(AppPage.BLOG);
+      }
+      return;
+    }
+    if (item.isTools) {
+      if (openTool) {
+        openTool();
+      } else {
+        setCurrentPage(AppPage.TOOLS);
       }
       return;
     }
@@ -87,11 +107,14 @@ const Header: React.FC = () => {
           </span>
         </button>
 
-        {/* Desktop Nav: Website links on Landing & Blog, Studio links inside App */}
+        {/* Desktop Nav: Website links on Landing, Tools & Blog, Studio links inside App */}
         {isWebsiteView ? (
           <nav className="hidden md:flex items-center gap-1" aria-label="Website Navigation">
             {WEBSITE_LINKS.map((item) => {
-              const isActive = Boolean(item.isBlog && currentPage === AppPage.BLOG);
+              const isActive = Boolean(
+                (item.isBlog && currentPage === AppPage.BLOG) ||
+                  (item.isTools && currentPage === AppPage.TOOLS)
+              );
               return (
                 <button
                   key={item.label}
@@ -217,7 +240,8 @@ const Header: React.FC = () => {
                   type="button"
                   onClick={() => handleWebsiteLink(item)}
                   className={`w-full text-left px-3.5 py-2.5 rounded-lg text-sm font-medium ${
-                    item.isBlog && currentPage === AppPage.BLOG
+                    (item.isBlog && currentPage === AppPage.BLOG) ||
+                    (item.isTools && currentPage === AppPage.TOOLS)
                       ? 'bg-surface text-[#141413]'
                       : 'text-stone-700 hover:text-[#141413] hover:bg-surface'
                   }`}

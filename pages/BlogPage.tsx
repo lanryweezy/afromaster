@@ -39,7 +39,7 @@ const BlogPage: React.FC = () => {
 
   const handleCopyLink = async (slug: string) => {
     try {
-      const shareUrl = `${window.location.origin}${window.location.pathname}#/blog/${slug}`;
+      const shareUrl = `${window.location.origin}/blog/${slug}`;
       if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(shareUrl);
       }
@@ -61,6 +61,14 @@ const BlogPage: React.FC = () => {
       })
       .slice(0, 3);
 
+    const shareOrigin =
+      typeof window !== 'undefined'
+        ? window.location.origin
+        : 'https://afromaster-studio-la3urceaka-ey.a.run.app';
+    const whatsappBlogShare = `https://wa.me/?text=${encodeURIComponent(
+      `${activePost.title} (Afromaster Studio Blog): ${shareOrigin}/blog/${activePost.slug}`
+    )}`;
+
     return (
       <div className="bg-canvas text-[#141413]">
         <article className="max-w-3xl mx-auto px-4 sm:px-6 pt-10 pb-16">
@@ -75,13 +83,23 @@ const BlogPage: React.FC = () => {
               <span>All articles</span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => handleCopyLink(activePost.slug)}
-              className="px-3 py-1.5 rounded-lg bg-white border border-hairline hover:border-[#141413] text-xs font-mono text-stone-700 transition-colors cursor-pointer"
-            >
-              {copiedSlug === activePost.slug ? 'Link copied' : 'Copy link'}
-            </button>
+            <div className="flex items-center gap-2">
+              <a
+                href={whatsappBlogShare}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 hover:border-emerald-400 text-xs font-medium text-emerald-900 transition-colors"
+              >
+                Share on WhatsApp
+              </a>
+              <button
+                type="button"
+                onClick={() => handleCopyLink(activePost.slug)}
+                className="px-3 py-1.5 rounded-lg bg-white border border-hairline hover:border-[#141413] text-xs font-mono text-stone-700 transition-colors cursor-pointer"
+              >
+                {copiedSlug === activePost.slug ? 'Link copied' : 'Copy link'}
+              </button>
+            </div>
           </div>
 
           {/* Article Header */}

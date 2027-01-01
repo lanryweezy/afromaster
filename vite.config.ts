@@ -20,6 +20,7 @@ export default defineConfig(({ mode }) => {
         'process.env.VITE_FIREBASE_MESSAGING_SENDER_ID': JSON.stringify(env.VITE_FIREBASE_MESSAGING_SENDER_ID || ''),
         'process.env.VITE_FIREBASE_APP_ID': JSON.stringify(env.VITE_FIREBASE_APP_ID || ''),
         'process.env.VITE_FIREBASE_MEASUREMENT_ID': JSON.stringify(env.VITE_FIREBASE_MEASUREMENT_ID || ''),
+        'process.env.VITE_WHATSAPP_SUPPORT_NUMBER': JSON.stringify(env.VITE_WHATSAPP_SUPPORT_NUMBER || ''),
       },
       build: {
         rollupOptions: {

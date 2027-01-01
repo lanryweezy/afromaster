@@ -13,9 +13,16 @@ export enum AppPage {
   BUY_CREDITS = 'BUY_CREDITS',
   BLOG = 'BLOG',
   LEGAL = 'LEGAL',
+  TOOLS = 'TOOLS',
 }
 
 export type LegalSection = 'terms' | 'privacy' | 'refunds' | 'support';
+export type ToolSlug =
+  | 'loudness-checker'
+  | 'mix-check'
+  | 'bpm-key-finder'
+  | 'remove-noise'
+  | 'release-checklist';
 
 export type SaturationFlavor = 'tape' | 'tube' | 'transformer' | 'digital';
 export type ExportBitDepth = 16 | 24 | 32;

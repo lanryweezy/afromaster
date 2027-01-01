@@ -28,6 +28,11 @@ import {
   CuratedReferenceProfile,
   getCuratedReferenceById,
 } from '../services/referenceLibrary';
+import {
+  MixDoctorResult,
+  applyMixDoctorPlanToSettings,
+  runMixDoctorAnalysis,
+} from '../services/mixDoctorClient';
 import Button from '../components/Button';
 import Dropdown from '../components/Dropdown';
 import FileUpload from '../components/FileUpload';
@@ -88,6 +93,9 @@ const MasteringSettingsPage: React.FC = () => {
   const [isDecodingRef, setIsDecodingRef] = useState(false);
   const [refError, setRefError] = useState<string | null>(null);
   const [gatedFeature, setGatedFeature] = useState<ProFeatureId | null>(null);
+  const [mixDoctor, setMixDoctor] = useState<MixDoctorResult | null>(null);
+  const [isCheckingMix, setIsCheckingMix] = useState(false);
+  const [doctorApplied, setDoctorApplied] = useState(false);
 
   const leadTrack = projectTracks.find((t) => t.id === leadTrackId) || projectTracks[0];
   const canUseCuratedLib = hasProAccess('curated_reference_library');
@@ -102,6 +110,31 @@ const MasteringSettingsPage: React.FC = () => {
 
   const updateSettings = (patch: Partial<MasteringSettings>) => {
     setMasteringSettings((prev) => ({ ...prev, ...patch }));
+  };
+
+  const handleRunMixDoctor = async () => {
+    if (isCheckingMix) return;
+    setIsCheckingMix(true);
+    setDoctorApplied(false);
+    try {
+      const report = await runMixDoctorAnalysis(
+        leadTrack.audioBuffer,
+        leadTrack.analysis,
+        leadTrack.name,
+        masteringSettings.genre
+      );
+      setMixDoctor(report);
+    } finally {
+      setIsCheckingMix(false);
+    }
+  };
+
+  const handleApplyDoctorPlan = () => {
+    if (!mixDoctor) return;
+    setMasteringSettings((prev) =>
+      applyMixDoctorPlanToSettings(prev, mixDoctor, leadTrack.analysis)
+    );
+    setDoctorApplied(true);
   };
 
   const handleGenreChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
@@ -233,6 +266,60 @@ const MasteringSettingsPage: React.FC = () => {
 
       {/* Main Clean Settings Card */}
       <div className="studio-panel rounded-2xl p-5 sm:p-8 space-y-7">
+        {/* Compact AI Mix Doctor (Plain-English Mix Check & Safe Auto-Fix) */}
+        <div className="rounded-xl bg-surface/75 border border-hairline p-4 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div>
+              <p className="text-xs font-semibold text-[#141413]">
+                AI Mix Check (Optional)
+              </p>
+              <p className="text-xs text-stone-500">
+                Get plain-English feedback on your song and auto-pick the safest mastering settings.
+              </p>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              isLoading={isCheckingMix}
+              onClick={handleRunMixDoctor}
+            >
+              {mixDoctor ? 'Re-Check Mix' : 'Check My Mix'}
+            </Button>
+          </div>
+
+          {mixDoctor && (
+            <div className="pt-3 border-t border-hairline space-y-2.5 animate-studio-in">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs">
+                  <span className="px-2 py-0.5 rounded bg-[#141413] text-white font-mono font-semibold">
+                    {mixDoctor.readinessScore}/100
+                  </span>
+                  <span className="font-medium text-[#141413]">
+                    Suggested: {mixDoctor.detectedGenre} · {mixDoctor.recommendedTone}
+                  </span>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={doctorApplied ? 'secondary' : 'primary'}
+                  onClick={handleApplyDoctorPlan}
+                >
+                  {doctorApplied ? 'Applied to Settings' : 'Apply Suggested Settings'}
+                </Button>
+              </div>
+              <ul className="space-y-1.5">
+                {mixDoctor.artistFeedback.slice(0, 2).map((line, idx) => (
+                  <li key={idx} className="text-xs text-stone-700 leading-relaxed flex items-start gap-2">
+                    <IconCheckCircle className="w-3.5 h-3.5 text-emerald-700 shrink-0 mt-0.5" />
+                    <span>{line}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+
         {/* Genre */}
         <div>
           <Dropdown

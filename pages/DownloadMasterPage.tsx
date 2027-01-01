@@ -37,6 +37,7 @@ import {
   formatPerTrackPrice,
 } from '../services/paymentService';
 import { analyticsService } from '../services/analyticsService';
+import { buildWhatsAppSupportUrl } from '../utils/supportLinks';
 import {
   IconDownload,
   IconCheckCircle,
@@ -449,6 +450,10 @@ const DownloadMasterPage: React.FC = () => {
     recordPurchase(txn, plan.tierGrant, plan.billingCycle);
     analyticsService.trackPaymentCompleted(plan.id, txn.currency, txn.creditsAdded);
     setCheckoutPlan(null);
+    setIsCreditPickerOpen(false);
+    if (!alreadyUnlocked) {
+      setPendingAutoDownload(true);
+    }
     setPaymentMessage(
       `Payment confirmed (+${txn.creditsAdded} credits added). Starting your download now.`
     );
@@ -466,6 +471,10 @@ const DownloadMasterPage: React.FC = () => {
     const compressionFactor = exportFormat === 'flac' ? 0.62 : 1.0;
     return ((rawBytes * compressionFactor) / (1024 * 1024)).toFixed(1);
   })();
+
+  const whatsappHelpUrl = buildWhatsAppSupportUrl(
+    `downloading "${leadTrack.name}" (${exportFormat.toUpperCase()})`
+  );
 
   return (
     <div className="max-w-2xl mx-auto">
@@ -643,6 +652,21 @@ const DownloadMasterPage: React.FC = () => {
         {downloadedCount > 0 && (
           <p className="text-xs font-mono text-emerald-700 text-center">Saved to downloads.</p>
         )}
+
+        {/* Direct WhatsApp Checkout & Export Support */}
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-emerald-50/70 border border-emerald-200/80 text-xs">
+          <span className="text-stone-700">
+            Payment transfer or download question?
+          </span>
+          <a
+            href={whatsappHelpUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="font-semibold text-emerald-800 hover:underline"
+          >
+            Chat on WhatsApp Support
+          </a>
+        </div>
 
         {/* Collapsed Optional Extras: Cover Art, Song Tags & 30s Promo Clip */}
         <div className="pt-4 border-t border-hairline">

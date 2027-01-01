@@ -1,7 +1,9 @@
 import React, { createContext, useState, useContext, ReactNode, useEffect, useCallback } from 'react';
 import {
   AppPage,
+  AudioAnalysis,
   LegalSection,
+  ToolSlug,
   UploadedTrack,
   MasteringSettings,
   MasteredTrackInfo,
@@ -39,6 +41,16 @@ const STORAGE_KEYS = {
   TRANSACTIONS: 'afromaster_txns_v2',
 };
 
+export interface StudioTrackHandoff {
+  file?: File;
+  name: string;
+  buffer: AudioBuffer;
+  analysis: AudioAnalysis;
+  sizeBytes?: number;
+  isDemo?: boolean;
+  settingsOverride?: MasteringSettings;
+}
+
 interface AppContextType {
   currentPage: AppPage;
   setCurrentPage: (page: AppPage) => void;
@@ -46,6 +58,9 @@ interface AppContextType {
   openBlog: (slug?: string) => void;
   activeLegalSection: LegalSection | null;
   openLegal: (section: LegalSection) => void;
+  activeToolSlug: ToolSlug | null;
+  openTool: (slug?: ToolSlug) => void;
+  handoffTrackToStudio: (handoff: StudioTrackHandoff) => void;
   projectTracks: UploadedTrack[];
   setProjectTracks: React.Dispatch<React.SetStateAction<UploadedTrack[]>>;
   leadTrackId: string | null;
@@ -117,40 +132,96 @@ function loadStoredTransactions(): PaymentTransaction[] {
 }
 
 const LEGAL_SECTIONS: LegalSection[] = ['terms', 'privacy', 'refunds', 'support'];
+const TOOL_SLUGS: ToolSlug[] = [
+  'loudness-checker',
+  'mix-check',
+  'bpm-key-finder',
+  'remove-noise',
+  'release-checklist',
+];
 
-function readHashRoute(): {
+function parseRoutePath(rawPath: string): {
   page: AppPage;
   blogSlug: string | null;
   legalSection: LegalSection | null;
+  toolSlug: ToolSlug | null;
 } {
-  if (typeof window === 'undefined') {
-    return { page: AppPage.LANDING, blogSlug: null, legalSection: null };
+  const clean = (rawPath || '/').split('?')[0].replace(/\/+$/, '') || '/';
+
+  if (clean === '/tools') {
+    return { page: AppPage.TOOLS, blogSlug: null, legalSection: null, toolSlug: null };
   }
-  const hash = window.location.hash || '';
-  if (hash === '#/blog' || hash === '#/blog/') {
-    return { page: AppPage.BLOG, blogSlug: null, legalSection: null };
+  const toolMatch = clean.match(/^\/tools\/([a-z0-9-]+)$/i);
+  if (toolMatch) {
+    const slug = toolMatch[1].toLowerCase() as ToolSlug;
+    if (TOOL_SLUGS.includes(slug)) {
+      return { page: AppPage.TOOLS, blogSlug: null, legalSection: null, toolSlug: slug };
+    }
+    return { page: AppPage.TOOLS, blogSlug: null, legalSection: null, toolSlug: null };
   }
-  const blogMatch = hash.match(/^#\/blog\/([a-z0-9-]+)\/?$/i);
+
+  if (clean === '/blog') {
+    return { page: AppPage.BLOG, blogSlug: null, legalSection: null, toolSlug: null };
+  }
+  const blogMatch = clean.match(/^\/blog\/([a-z0-9-]+)$/i);
   if (blogMatch) {
-    return { page: AppPage.BLOG, blogSlug: blogMatch[1], legalSection: null };
+    return { page: AppPage.BLOG, blogSlug: blogMatch[1], legalSection: null, toolSlug: null };
   }
-  const legalMatch = hash.match(/^#\/(terms|privacy|refunds|support)\/?$/i);
+
+  const legalMatch = clean.match(/^\/(terms|privacy|refunds|support)$/i);
   if (legalMatch) {
     const section = legalMatch[1].toLowerCase() as LegalSection;
     if (LEGAL_SECTIONS.includes(section)) {
-      return { page: AppPage.LEGAL, blogSlug: null, legalSection: section };
+      return { page: AppPage.LEGAL, blogSlug: null, legalSection: section, toolSlug: null };
     }
   }
-  return { page: AppPage.LANDING, blogSlug: null, legalSection: null };
+
+  return { page: AppPage.LANDING, blogSlug: null, legalSection: null, toolSlug: null };
+}
+
+function readLocationRoute(): {
+  page: AppPage;
+  blogSlug: string | null;
+  legalSection: LegalSection | null;
+  toolSlug: ToolSlug | null;
+} {
+  if (typeof window === 'undefined') {
+    return { page: AppPage.LANDING, blogSlug: null, legalSection: null, toolSlug: null };
+  }
+  // Support clean SEO paths first (used by server-side OpenGraph tags, Google, WhatsApp)
+  const pathname = window.location.pathname || '/';
+  const fromPath = parseRoutePath(pathname);
+  if (fromPath.page !== AppPage.LANDING) {
+    return fromPath;
+  }
+  // Backward compatibility for legacy hash routes (#/blog/..., #/tools/..., #/terms)
+  const hash = window.location.hash || '';
+  if (hash.startsWith('#/')) {
+    return parseRoutePath(hash.slice(1));
+  }
+  return { page: AppPage.LANDING, blogSlug: null, legalSection: null, toolSlug: null };
+}
+
+function pushCleanPath(targetPath: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const normalized = targetPath.startsWith('/') ? targetPath : `/${targetPath}`;
+    if (window.location.pathname !== normalized || window.location.hash) {
+      window.history.pushState(null, '', normalized);
+    }
+  } catch {
+    // Ignore history errors in restricted frames
+  }
 }
 
 export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
-  const initialRoute = readHashRoute();
+  const initialRoute = readLocationRoute();
   const [currentPage, setCurrentPageState] = useState<AppPage>(initialRoute.page);
   const [activeBlogSlug, setActiveBlogSlug] = useState<string | null>(initialRoute.blogSlug);
   const [activeLegalSection, setActiveLegalSection] = useState<LegalSection | null>(
     initialRoute.legalSection
   );
+  const [activeToolSlug, setActiveToolSlug] = useState<ToolSlug | null>(initialRoute.toolSlug);
 
   const setCurrentPage = useCallback((page: AppPage) => {
     setCurrentPageState(page);
@@ -160,13 +231,25 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     if (page !== AppPage.LEGAL) {
       setActiveLegalSection(null);
     }
+    if (page !== AppPage.TOOLS) {
+      setActiveToolSlug(null);
+    }
     if (
       typeof window !== 'undefined' &&
       page !== AppPage.BLOG &&
       page !== AppPage.LEGAL &&
-      /^#\/(blog|terms|privacy|refunds|support)/i.test(window.location.hash)
+      page !== AppPage.TOOLS &&
+      (/^\/(blog|tools|terms|privacy|refunds|support)/i.test(window.location.pathname) ||
+        /^#\/(blog|tools|terms|privacy|refunds|support)/i.test(window.location.hash))
     ) {
-      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      try {
+        window.history.pushState(null, '', '/');
+      } catch {
+        // Ignore
+      }
+    }
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'auto' });
     }
   }, []);
 
@@ -174,49 +257,73 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const cleanSlug = slug || null;
     setActiveBlogSlug(cleanSlug);
     setActiveLegalSection(null);
+    setActiveToolSlug(null);
     setCurrentPageState(AppPage.BLOG);
+    pushCleanPath(cleanSlug ? `/blog/${cleanSlug}` : '/blog');
     if (typeof window !== 'undefined') {
-      const targetHash = cleanSlug ? `#/blog/${cleanSlug}` : '#/blog';
-      if (window.location.hash !== targetHash) {
-        window.location.hash = targetHash;
-      }
+      window.scrollTo({ top: 0, behavior: 'auto' });
     }
   }, []);
 
   const openLegal = useCallback((section: LegalSection) => {
     setActiveLegalSection(section);
     setActiveBlogSlug(null);
+    setActiveToolSlug(null);
     setCurrentPageState(AppPage.LEGAL);
+    pushCleanPath(`/${section}`);
     if (typeof window !== 'undefined') {
-      const targetHash = `#/${section}`;
-      if (window.location.hash !== targetHash) {
-        window.location.hash = targetHash;
-      }
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+  }, []);
+
+  const openTool = useCallback((slug?: ToolSlug) => {
+    const cleanSlug = slug || null;
+    setActiveToolSlug(cleanSlug);
+    setActiveBlogSlug(null);
+    setActiveLegalSection(null);
+    setCurrentPageState(AppPage.TOOLS);
+    pushCleanPath(cleanSlug ? `/tools/${cleanSlug}` : '/tools');
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'auto' });
     }
   }, []);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const handleHashChange = () => {
-      const parsed = readHashRoute();
+    const syncFromLocation = () => {
+      const parsed = readLocationRoute();
       if (parsed.page === AppPage.BLOG) {
         setActiveBlogSlug(parsed.blogSlug);
         setActiveLegalSection(null);
+        setActiveToolSlug(null);
         setCurrentPageState(AppPage.BLOG);
       } else if (parsed.page === AppPage.LEGAL) {
         setActiveLegalSection(parsed.legalSection);
         setActiveBlogSlug(null);
+        setActiveToolSlug(null);
         setCurrentPageState(AppPage.LEGAL);
-      } else if (window.location.hash === '' || window.location.hash === '#/') {
+      } else if (parsed.page === AppPage.TOOLS) {
+        setActiveToolSlug(parsed.toolSlug);
         setActiveBlogSlug(null);
         setActiveLegalSection(null);
+        setCurrentPageState(AppPage.TOOLS);
+      } else {
+        setActiveBlogSlug(null);
+        setActiveLegalSection(null);
+        setActiveToolSlug(null);
         setCurrentPageState((prev) =>
-          prev === AppPage.BLOG || prev === AppPage.LEGAL ? AppPage.LANDING : prev
+          prev === AppPage.BLOG || prev === AppPage.LEGAL || prev === AppPage.TOOLS
+            ? AppPage.LANDING
+            : prev
         );
       }
     };
-    window.addEventListener('hashchange', handleHashChange);
-    return () => window.removeEventListener('hashchange', handleHashChange);
+    window.addEventListener('popstate', syncFromLocation);
+    window.addEventListener('hashchange', syncFromLocation);
+    return () => {
+      window.removeEventListener('popstate', syncFromLocation);
+      window.removeEventListener('hashchange', syncFromLocation);
+    };
   }, []);
 
   const [projectTracks, setProjectTracks] = useState<UploadedTrack[]>([]);
@@ -473,6 +580,34 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     setCurrentPage(AppPage.UPLOAD);
   }, [setCurrentPage]);
 
+  const handoffTrackToStudio = useCallback(
+    (handoff: StudioTrackHandoff) => {
+      const trackId = `tool_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const uploaded: UploadedTrack = {
+        id: trackId,
+        file: handoff.file,
+        name: handoff.name,
+        sizeBytes: handoff.sizeBytes ?? handoff.file?.size,
+        duration: handoff.buffer.duration,
+        audioBuffer: handoff.buffer,
+        analysis: handoff.analysis,
+        isDemo: handoff.isDemo,
+      };
+      setProjectTracks([uploaded]);
+      setLeadTrackId(trackId);
+      setMasteringVariations([]);
+      setActiveVariationId('balanced');
+      setMasteredTrackInfo(null);
+      if (handoff.settingsOverride) {
+        setMasteringSettings(handoff.settingsOverride);
+      } else {
+        setMasteringSettings(createBaseMasteringSettings(Genre.AFROBEATS));
+      }
+      setCurrentPage(AppPage.SETTINGS);
+    },
+    [setCurrentPage]
+  );
+
   const leadTrack = projectTracks.find((t) => t.id === leadTrackId) || projectTracks[0] || null;
   const originalAudioBuffer = leadTrack?.audioBuffer || null;
   const activeVariation = masteringVariations.find((v) => v.id === activeVariationId);
@@ -487,6 +622,9 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         openBlog,
         activeLegalSection,
         openLegal,
+        activeToolSlug,
+        openTool,
+        handoffTrackToStudio,
         projectTracks,
         setProjectTracks,
         leadTrackId,

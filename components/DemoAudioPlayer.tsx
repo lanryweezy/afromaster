@@ -28,10 +28,44 @@ const DemoAudioPlayer: React.FC = () => {
     let active = true;
     const init = async () => {
       try {
-        const raw = generateAfrobeatsDemoBuffer(44100);
+        let raw: AudioBuffer | null = null;
+        let mastered: AudioBuffer | null = null;
+
+        // If real studio before/after files are dropped into public/demo/, load them automatically
+        try {
+          const [rawRes, masterRes] = await Promise.all([
+            fetch('/demo/unmastered.mp3'),
+            fetch('/demo/mastered.mp3'),
+          ]);
+          const rawCt = rawRes.headers.get('content-type') || '';
+          const masCt = masterRes.headers.get('content-type') || '';
+          if (rawRes.ok && masterRes.ok && rawCt.startsWith('audio/') && masCt.startsWith('audio/')) {
+            const Ctx =
+              window.AudioContext ||
+              (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+            const decodeCtx = new Ctx();
+            try {
+              const [rawAb, masAb] = await Promise.all([
+                rawRes.arrayBuffer(),
+                masterRes.arrayBuffer(),
+              ]);
+              raw = await decodeCtx.decodeAudioData(rawAb);
+              mastered = await decodeCtx.decodeAudioData(masAb);
+            } finally {
+              decodeCtx.close().catch(() => {});
+            }
+          }
+        } catch {
+          // Real demo audio not uploaded yet; use studio Afrobeats synthesis fallback below
+        }
+
+        if (!raw || !mastered) {
+          raw = generateAfrobeatsDemoBuffer(44100);
+          const settings = createBaseMasteringSettings(Genre.AFROBEATS);
+          mastered = await processAudio(raw, settings);
+        }
+
         const before = analyzeAudioBuffer(raw);
-        const settings = createBaseMasteringSettings(Genre.AFROBEATS);
-        const mastered = await processAudio(raw, settings);
         const after = analyzeAudioBuffer(mastered);
 
         if (!active) return;

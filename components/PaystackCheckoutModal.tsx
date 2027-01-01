@@ -10,6 +10,7 @@ import {
 } from '../services/paymentService';
 import { PaymentTransaction } from '../types';
 import { IconLockClosed, IconAlertTriangle } from '../constants';
+import { buildWhatsAppSupportUrl } from '../utils/supportLinks';
 
 interface PaystackCheckoutModalProps {
   isOpen: boolean;
@@ -182,6 +183,18 @@ const PaystackCheckoutModal: React.FC<PaystackCheckoutModalProps> = ({
         >
           Pay {formattedPrice}
         </Button>
+
+        <div className="text-center pt-1">
+          <a
+            href={buildWhatsAppSupportUrl(`buying ${plan.name} (${formattedPrice})`)}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-xs text-stone-500 hover:text-emerald-800 transition-colors"
+          >
+            Need help with transfer or card?{' '}
+            <span className="font-semibold text-emerald-700 underline">Chat on WhatsApp</span>
+          </a>
+        </div>
       </form>
     </Modal>
   );
