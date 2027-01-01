@@ -85,6 +85,10 @@ export interface AudioAnalysis {
   duration: number;
   sampleRate: number;
   channels: number;
+  // Loudness target calibration telemetry
+  targetLufs?: number;
+  loudnessTargetMet?: boolean;
+  loudnessTargetNote?: string;
   // Backward-compatible aliases
   loudness: number;
   peak: number;

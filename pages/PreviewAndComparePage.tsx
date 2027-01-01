@@ -589,6 +589,17 @@ const PreviewAndComparePage: React.FC = () => {
             })}
           </div>
         </div>
+        {/* Honest Loudness Shortfall Notice (only shown when target could not be reached cleanly) */}
+        {auditionMode === 'master' &&
+          masteredAnalysis?.loudnessTargetMet === false &&
+          masteredAnalysis.loudnessTargetNote && (
+            <div
+              role="status"
+              className="rounded-lg bg-surface border border-hairline px-3.5 py-2.5 text-xs text-stone-700"
+            >
+              {masteredAnalysis.loudnessTargetNote}
+            </div>
+          )}
       </div>
 
       {/* Album Track Switcher & Sequencer (Only shown for multi-track Album/EP) */}
