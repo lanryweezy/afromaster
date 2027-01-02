@@ -484,13 +484,16 @@ export async function consumeExportInTransaction({
   uid,
   exportKey,
   trackCount,
+  masteringTier = 'standard',
   projectId,
   databaseId,
   getAccessToken,
   fetchImpl = fetch,
 }) {
   const cleanKey = typeof exportKey === 'string' ? exportKey.trim().slice(0, 200) : '';
-  const cost = Math.max(1, Math.min(100, Math.floor(Number(trackCount) || 1)));
+  const tracks = Math.max(1, Math.min(100, Math.floor(Number(trackCount) || 1)));
+  const creditsPerTrack = masteringTier === 'stem-aware' ? 2 : 1;
+  const cost = tracks * creditsPerTrack;
   if (!cleanKey) {
     return { ok: false, status: 400, message: 'Missing exportKey.' };
   }
@@ -771,6 +774,7 @@ export function createApiHandler({
           uid: auth.identity.uid,
           exportKey: payload.exportKey,
           trackCount: payload.trackCount,
+          masteringTier: payload.masteringTier === 'stem-aware' ? 'stem-aware' : 'standard',
           projectId: firebaseProjectId,
           databaseId: firestoreDatabaseId,
           getAccessToken,

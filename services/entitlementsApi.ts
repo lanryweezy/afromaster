@@ -40,7 +40,8 @@ export async function fetchServerEntitlements(
 export async function consumeExportCreditsOnServer(
   idToken: string,
   exportKey: string,
-  trackCount: number
+  trackCount: number,
+  masteringTier: 'standard' | 'stem-aware' = 'standard'
 ): Promise<EntitlementActionResult> {
   if (!idToken) {
     return { ok: false, message: 'Sign in required to spend credits.' };
@@ -53,7 +54,7 @@ export async function consumeExportCreditsOnServer(
         'Content-Type': 'application/json',
         Accept: 'application/json',
       },
-      body: JSON.stringify({ exportKey, trackCount }),
+      body: JSON.stringify({ exportKey, trackCount, masteringTier }),
     });
     const body = (await res.json().catch(() => ({}))) as {
       ok?: boolean;

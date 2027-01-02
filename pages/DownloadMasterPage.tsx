@@ -184,9 +184,13 @@ const DownloadMasterPage: React.FC = () => {
   if (!leadTrack || !selectedVariation) return null;
 
   const isDemoTrack = Boolean(projectTracks.every((t) => t.isDemo));
-  const exportKey = `${projectTracks.map((t) => t.id).join('_')}_${selectedVariation.id}`;
+  const isStemAware = selectedVariation.settings.masteringTier === 'stem-aware';
+  const creditsPerTrack = isStemAware ? 2 : 1;
+  const exportKey = `${projectTracks.map((t) => t.id).join('_')}_${selectedVariation.id}${
+    isStemAware ? '_stem' : ''
+  }`;
   const alreadyUnlocked = isDemoTrack || isExportUnlocked(exportKey);
-  const requiredCredits = alreadyUnlocked ? 0 : projectTracks.length;
+  const requiredCredits = alreadyUnlocked ? 0 : projectTracks.length * creditsPerTrack;
   const hasEnoughCredits = alreadyUnlocked || credits >= requiredCredits;
   const canUseAlbumSeq = hasProAccess('album_sequencer');
   const isrcOk = isValidIsrc(metadata.isrc);
@@ -218,7 +222,11 @@ const DownloadMasterPage: React.FC = () => {
       setIsCreditPickerOpen(true);
       return false;
     }
-    const ok = await consumeCreditsForExport(exportKey, projectTracks.length);
+    const ok = await consumeCreditsForExport(
+      exportKey,
+      projectTracks.length,
+      isStemAware ? 'stem-aware' : 'standard'
+    );
     if (!ok) {
       setPendingAutoDownload(true);
       setIsCreditPickerOpen(true);
@@ -556,17 +564,18 @@ const DownloadMasterPage: React.FC = () => {
             <span className="text-emerald-700 font-mono">Demo song: Free download</span>
           ) : alreadyUnlocked ? (
             <span className="text-emerald-700 font-mono">
-              Unlocked: Download WAV, MP3, or FLAC anytime
+              Unlocked{isStemAware ? ' (Stem-Aware Master)' : ''}: Download WAV, MP3, or FLAC anytime
             </span>
           ) : hasEnoughCredits ? (
             <span className="text-stone-700">
-              Uses <strong className="text-[#141413]">{requiredCredits}</strong>{' '}
+              {isStemAware ? 'Stem-Aware Master · ' : ''}Uses{' '}
+              <strong className="text-[#141413]">{requiredCredits}</strong>{' '}
               {requiredCredits === 1 ? 'credit' : 'credits'} ({credits} available)
             </span>
           ) : (
             <span className="text-amber-800 font-medium">
-              Needs {requiredCredits} {requiredCredits === 1 ? 'credit' : 'credits'} to download (
-              {credits} available)
+              {isStemAware ? 'Stem-Aware Master · ' : ''}Needs {requiredCredits}{' '}
+              {requiredCredits === 1 ? 'credit' : 'credits'} to download ({credits} available)
             </span>
           )}
 

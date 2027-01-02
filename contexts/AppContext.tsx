@@ -99,7 +99,11 @@ interface AppContextType {
   ) => void;
   hasProAccess: (featureId: ProFeatureId) => boolean;
   unlockFeatureWithCredits: (featureId: ProFeatureId) => Promise<boolean>;
-  consumeCreditsForExport: (exportKey: string, trackCount: number) => Promise<boolean>;
+  consumeCreditsForExport: (
+    exportKey: string,
+    trackCount: number,
+    masteringTier?: 'standard' | 'stem-aware'
+  ) => Promise<boolean>;
   isExportUnlocked: (exportKey: string) => boolean;
   resetSession: () => void;
 
@@ -556,12 +560,21 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   );
 
   const consumeCreditsForExport = useCallback(
-    async (exportKey: string, trackCount: number): Promise<boolean> => {
+    async (
+      exportKey: string,
+      trackCount: number,
+      masteringTier: 'standard' | 'stem-aware' = 'standard'
+    ): Promise<boolean> => {
       if (unlockedExportIds.includes(exportKey)) return true;
       const idToken = await getFirebaseIdToken();
       if (!idToken) return false;
 
-      const result = await consumeExportCreditsOnServer(idToken, exportKey, trackCount);
+      const result = await consumeExportCreditsOnServer(
+        idToken,
+        exportKey,
+        trackCount,
+        masteringTier
+      );
       if (result.entitlements) {
         applyServerEntitlements(result.entitlements);
       }

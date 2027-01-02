@@ -382,12 +382,35 @@ export async function removeBedroomNoise(
       );
     }
   } else {
-    options.onProgress?.('Cleaning electrical hum and hiss floor', 55);
-    processedChannels = runSpectralWienerDenoiseChannels(
+    // Full-mix pre-master cleanup: strip 50/60 Hz generator hum + spectral room hiss floor,
+    // plus subtle DeepFilterNet3 WASM neural floor blend when available so shakers/hats stay crisp
+    options.onProgress?.('Cleaning AC hum, generator buzz & room hiss floor', 42);
+    const spectralClean = runSpectralWienerDenoiseChannels(
       origChannels,
       inputBuffer.sampleRate,
       options
     );
+    const neuralBlendStrength = Math.round(Math.min(48, options.strength * 0.65));
+    const neuralBuf =
+      options.strength >= 35
+        ? await tryDeepFilterNet3Wasm(inputBuffer, neuralBlendStrength, options.onProgress)
+        : null;
+
+    if (neuralBuf && neuralBuf.length === spectralClean[0].length) {
+      engineUsed = 'deepfilternet3-wasm';
+      // Blend 35% neural vocal-core cleanup with 65% musical STFT Wiener so hats/transients remain untouched
+      const neuralWet = 0.35;
+      processedChannels = spectralClean.map((chData, chIdx) => {
+        const nData = neuralBuf.getChannelData(Math.min(chIdx, neuralBuf.numberOfChannels - 1));
+        const out = new Float32Array(chData.length);
+        for (let i = 0; i < chData.length; i++) {
+          out[i] = chData[i] * (1 - neuralWet) + nData[i] * neuralWet;
+        }
+        return out;
+      });
+    } else {
+      processedChannels = spectralClean;
+    }
   }
 
   options.onProgress?.('Verifying cleaned noise floor', 92);

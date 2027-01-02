@@ -105,6 +105,22 @@ export function createBaseMasteringSettings(genre: Genre = Genre.AFROBEATS): Mas
       deReverb: 0,
     },
 
+    preMasterNoiseCleanup: {
+      enabled: false,
+      autoDetected: false,
+      mode: 'full-mix',
+      strength: 52,
+      humFrequency: '50hz',
+      rumbleFilter: true,
+    },
+
+    masteringTier: 'standard',
+    stemAwareOptions: {
+      vocalLiftDb: 2.0,
+      logDrumTighten: 76,
+      enginePreference: 'auto',
+    },
+
     compressionAmount: 45,
     saturationAmount: 14,
     bassBoost: 0.8,
@@ -139,8 +155,34 @@ export function applyMixHealthAutoFix(
     },
     limiter: { ...settings.limiter },
     restoration: { ...settings.restoration },
+    preMasterNoiseCleanup: settings.preMasterNoiseCleanup
+      ? { ...settings.preMasterNoiseCleanup }
+      : {
+          enabled: false,
+          autoDetected: false,
+          mode: 'full-mix',
+          strength: 52,
+          humFrequency: '50hz',
+          rumbleFilter: true,
+        },
+    stemAwareOptions: settings.stemAwareOptions
+      ? { ...settings.stemAwareOptions }
+      : { vocalLiftDb: 2.0, logDrumTighten: 76, enginePreference: 'auto' },
     autoGainStaging: true,
   };
+
+  // Auto-detect bedroom hiss, AC hum, or generator noise before loudness boosting amplifies it
+  if (analysis.noiseFloorDb > -52 && !settings.preMasterNoiseCleanup?.enabled) {
+    const isNarrowVocal = analysis.channels === 1 || analysis.stereoWidthRatio < 0.08;
+    next.preMasterNoiseCleanup = {
+      enabled: true,
+      autoDetected: true,
+      mode: isNarrowVocal ? 'vocal' : 'full-mix',
+      strength: analysis.noiseFloorDb > -44 ? 68 : 48,
+      humFrequency: '50hz',
+      rumbleFilter: true,
+    };
+  }
 
   // Center L/R balance drift
   if (Math.abs(h.lrBalanceDb) >= 0.6) {

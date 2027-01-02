@@ -16,6 +16,10 @@ import {
   computePlatformNormalization,
 } from '../services/auditionMonitoringService';
 import {
+  CROSSFADE_DURATION_SEC,
+  CrossfadeAudioController,
+} from '../utils/crossfadePlayer';
+import {
   IconPlay,
   IconPause,
   IconArrowLeft,
@@ -71,11 +75,9 @@ const PreviewAndComparePage: React.FC = () => {
   const [gatedFeature, setGatedFeature] = useState<ProFeatureId | null>(null);
 
   const audioCtxRef = useRef<AudioContext | null>(null);
-  const sourceNodeRef = useRef<AudioBufferSourceNode | null>(null);
-  const gainNodeRef = useRef<GainNode | null>(null);
+  const playerRef = useRef<CrossfadeAudioController | null>(null);
   const monitorChainRef = useRef<AuditionMonitorChain | null>(null);
   const offsetRef = useRef(0);
-  const startedAtRef = useRef(0);
   const rafRef = useRef(0);
   const isPlayingRef = useRef(false);
 
@@ -95,9 +97,8 @@ const PreviewAndComparePage: React.FC = () => {
   useEffect(() => {
     return () => {
       cancelAnimationFrame(rafRef.current);
-      try {
-        sourceNodeRef.current?.stop();
-      } catch {}
+      playerRef.current?.dispose();
+      playerRef.current = null;
       monitorChainRef.current?.dispose();
       monitorChainRef.current = null;
       audioCtxRef.current?.close().catch(() => {});
@@ -151,33 +152,26 @@ const PreviewAndComparePage: React.FC = () => {
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       const ctx = new Ctx();
-      const gain = ctx.createGain();
       const monitor = new AuditionMonitorChain(ctx);
       monitor.setMode(activeCheck.monitor);
-      gain.connect(monitor.input);
+      const player = new CrossfadeAudioController(ctx, monitor.input);
       monitor.output.connect(ctx.destination);
       audioCtxRef.current = ctx;
-      gainNodeRef.current = gain;
+      playerRef.current = player;
       monitorChainRef.current = monitor;
     }
     return {
       ctx: audioCtxRef.current!,
-      gain: gainNodeRef.current!,
+      player: playerRef.current!,
       monitor: monitorChainRef.current!,
     };
   }, [activeCheck.monitor]);
 
   const stopPlayback = useCallback((resetPos = false) => {
     cancelAnimationFrame(rafRef.current);
-    if (sourceNodeRef.current) {
-      sourceNodeRef.current.onended = null;
-      try {
-        sourceNodeRef.current.stop();
-      } catch {}
-      try {
-        sourceNodeRef.current.disconnect();
-      } catch {}
-      sourceNodeRef.current = null;
+    if (playerRef.current) {
+      const pos = playerRef.current.stop(false, CROSSFADE_DURATION_SEC);
+      offsetRef.current = resetPos ? 0 : pos;
     }
     if (resetPos) {
       offsetRef.current = 0;
@@ -198,67 +192,33 @@ const PreviewAndComparePage: React.FC = () => {
     ) => {
       if (!buffer) return;
       if (resetTransition) setAuditioningTransitionIdx(null);
-      const { ctx, gain } = ensureContext();
-      if (ctx.state === 'suspended') {
-        ctx.resume().catch(() => {});
-      }
-
-      const now = ctx.currentTime;
+      const { player } = ensureContext();
       const targetGain = computePlaybackGain(mode, match, platform, outputVolume);
 
-      if (sourceNodeRef.current) {
-        const oldSrc = sourceNodeRef.current;
-        oldSrc.onended = null;
-        // Brief 12ms fade-out prevents audible clicks/pops when toggling Original <-> Mastered
-        try {
-          gain.gain.cancelScheduledValues(now);
-          gain.gain.setValueAtTime(Math.max(0.0001, gain.gain.value), now);
-          gain.gain.linearRampToValueAtTime(0.0001, now + 0.012);
-          oldSrc.stop(now + 0.014);
-        } catch {
-          try {
-            oldSrc.stop();
-          } catch {}
-        }
-      }
-
-      const safeOffset = Math.max(0, Math.min(offsetSec, Math.max(0, buffer.duration - 0.05)));
-      const src = ctx.createBufferSource();
-      src.buffer = buffer;
-
-      // Dedicated per-source envelope gain for clickless 12ms fade-in
-      const envGain = ctx.createGain();
-      envGain.gain.setValueAtTime(0.0001, now);
-      envGain.gain.linearRampToValueAtTime(1.0, now + 0.012);
-
-      gain.gain.cancelScheduledValues(now);
-      gain.gain.setValueAtTime(targetGain, now);
-
-      src.connect(envGain);
-      envGain.connect(gain);
-      src.start(now, safeOffset);
-
-      sourceNodeRef.current = src;
-      offsetRef.current = safeOffset;
-      startedAtRef.current = now;
-      isPlayingRef.current = true;
-      setIsPlaying(true);
-
-      src.onended = () => {
-        if (sourceNodeRef.current === src) {
+      const safeOffset = player.startOrCrossfade({
+        buffer,
+        offsetSec,
+        targetGain,
+        loop: false,
+        fadeSec: CROSSFADE_DURATION_SEC,
+        onEnded: () => {
           cancelAnimationFrame(rafRef.current);
           offsetRef.current = 0;
           setCurrentTime(0);
+          setAuditioningTransitionIdx(null);
           isPlayingRef.current = false;
           setIsPlaying(false);
-          sourceNodeRef.current = null;
-        }
-      };
+        },
+      });
+
+      offsetRef.current = safeOffset;
+      isPlayingRef.current = true;
+      setIsPlaying(true);
 
       const tick = () => {
-        if (!audioCtxRef.current || !sourceNodeRef.current) return;
-        const elapsed = audioCtxRef.current.currentTime - startedAtRef.current;
-        const pos = Math.min(buffer.duration, offsetRef.current + elapsed);
+        if (!playerRef.current || !playerRef.current.playing) return;
+        const pos = playerRef.current.getCurrentPosition();
+        offsetRef.current = pos;
         setCurrentTime(pos);
         rafRef.current = requestAnimationFrame(tick);
       };
@@ -269,12 +229,11 @@ const PreviewAndComparePage: React.FC = () => {
   );
 
   const getLivePosition = useCallback((): number => {
-    if (!isPlayingRef.current || !audioCtxRef.current) return offsetRef.current;
-    const elapsed = audioCtxRef.current.currentTime - startedAtRef.current;
-    return Math.min(activeBuffer?.duration || 0, offsetRef.current + elapsed);
+    if (!isPlayingRef.current || !playerRef.current) return offsetRef.current;
+    return Math.min(activeBuffer?.duration || 0, playerRef.current.getCurrentPosition());
   }, [activeBuffer]);
 
-  // Gapless switch when changing Original/Mastered or Variation while playing
+  // Gapless 10 ms crossfade when switching Original/Mastered or Balanced/Warm/Punchy while playing
   useEffect(() => {
     if (!isPlayingRef.current || !activeBuffer) return;
     const pos = getLivePosition();
@@ -283,11 +242,10 @@ const PreviewAndComparePage: React.FC = () => {
 
   // Live gain adjustment when changing volume, Match Volume, or Listening Check
   useEffect(() => {
-    if (!audioCtxRef.current || !gainNodeRef.current) return;
-    gainNodeRef.current.gain.setTargetAtTime(
+    if (!playerRef.current) return;
+    playerRef.current.setTargetGain(
       computePlaybackGain(auditionMode, matchVolume, activeCheck.platform, outputVolume),
-      audioCtxRef.current.currentTime,
-      0.02
+      CROSSFADE_DURATION_SEC
     );
   }, [outputVolume, matchVolume, auditionMode, activeCheck.platform, computePlaybackGain]);
 
@@ -687,13 +645,6 @@ const PreviewAndComparePage: React.FC = () => {
               const previewBuf = renderTransitionPreviewBuffer(trackA, bufA, trackB, bufB, 3.5);
               setAuditioningTransitionIdx(fromIndex);
               startBufferAt(previewBuf, 0, 'master', false, 'bypass', false);
-              if (sourceNodeRef.current) {
-                const prevEnd = sourceNodeRef.current.onended;
-                sourceNodeRef.current.onended = (ev) => {
-                  setAuditioningTransitionIdx(null);
-                  if (prevEnd && sourceNodeRef.current) prevEnd.call(sourceNodeRef.current, ev);
-                };
-              }
             }}
           />
         </div>

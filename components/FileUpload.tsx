@@ -25,14 +25,21 @@ const formatDuration = (seconds?: number): string => {
 const AUDIO_ACCEPT = {
   'audio/wav': ['.wav'],
   'audio/x-wav': ['.wav'],
+  'audio/wave': ['.wav'],
   'audio/mpeg': ['.mp3'],
+  'audio/mp3': ['.mp3'],
   'audio/flac': ['.flac'],
   'audio/x-flac': ['.flac'],
   'audio/aiff': ['.aiff', '.aif'],
   'audio/x-aiff': ['.aiff', '.aif'],
-  'audio/mp4': ['.m4a'],
-  'audio/ogg': ['.ogg'],
+  'audio/mp4': ['.m4a', '.mp4'],
+  'audio/x-m4a': ['.m4a'],
+  'audio/aac': ['.aac', '.m4a'],
+  'audio/ogg': ['.ogg', '.oga', '.opus'],
+  'audio/opus': ['.opus', '.ogg'],
+  'application/ogg': ['.ogg', '.opus'],
   'audio/webm': ['.webm'],
+  'audio/3gpp': ['.3gp'],
 };
 
 const FileUpload: React.FC<FileUploadProps> = ({

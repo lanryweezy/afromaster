@@ -1,6 +1,7 @@
 import React, { useState, useRef } from 'react';
 import { IconUpload, IconMusicNote, IconAlertTriangle } from '../../constants';
 import { generateAfrobeatsDemoBuffer } from '../../utils/demoTrackGenerator';
+import { decodeAudioFileSafely, MAX_UPLOAD_BYTES } from '../../services/audioDecoderService';
 import Button from '../Button';
 
 export interface LoadedToolAudio {
@@ -19,10 +20,8 @@ interface ToolAudioDropzoneProps {
   onAudioReady: (audio: LoadedToolAudio) => void;
 }
 
-const MAX_BYTES = 180 * 1024 * 1024; // 180 MB
-
 const ToolAudioDropzone: React.FC<ToolAudioDropzoneProps> = ({
-  ctaLabel = 'Drop your WAV, MP3, FLAC, or M4A file here',
+  ctaLabel = 'Drop your WAV, MP3, FLAC, M4A, or WhatsApp audio here',
   helperText = 'Runs privately in your browser. Zero upload wait.',
   isBusy = false,
   busyLabel = 'Analyzing audio...',
@@ -30,24 +29,19 @@ const ToolAudioDropzone: React.FC<ToolAudioDropzoneProps> = ({
 }) => {
   const [isDragging, setIsDragging] = useState(false);
   const [isDecoding, setIsDecoding] = useState(false);
+  const [decodeStatus, setDecodeStatus] = useState('');
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
   const decodeFile = async (file: File) => {
     setError(null);
-    if (file.size > MAX_BYTES) {
-      setError('File exceeds 180 MB. Export a 24-bit WAV or MP3 under 180 MB.');
-      return;
-    }
-
     setIsDecoding(true);
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    const ctx = new AudioCtx();
+    setDecodeStatus(`Loading ${file.name}...`);
     try {
-      const arrayBuf = await file.arrayBuffer();
-      const buffer = await ctx.decodeAudioData(arrayBuf);
+      const { buffer } = await decodeAudioFileSafely(file, {
+        maxBytes: MAX_UPLOAD_BYTES,
+        onStatus: (msg) => setDecodeStatus(msg),
+      });
       onAudioReady({
         file,
         name: file.name,
@@ -55,11 +49,15 @@ const ToolAudioDropzone: React.FC<ToolAudioDropzoneProps> = ({
         buffer,
         isDemo: false,
       });
-    } catch {
-      setError('Could not decode that audio file. Try a standard WAV, MP3, FLAC, or M4A file.');
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Could not decode that audio file. Try a standard WAV, MP3, FLAC, M4A, or OGG file.'
+      );
     } finally {
       setIsDecoding(false);
-      ctx.close().catch(() => {});
+      setDecodeStatus('');
     }
   };
 
@@ -118,7 +116,7 @@ const ToolAudioDropzone: React.FC<ToolAudioDropzoneProps> = ({
         <input
           ref={inputRef}
           type="file"
-          accept="audio/*,.wav,.mp3,.flac,.m4a,.aac,.ogg,.aiff"
+          accept="audio/*,.wav,.mp3,.flac,.m4a,.mp4,.aac,.ogg,.opus,.oga,.3gp,.webm,.aiff,.aif"
           className="hidden"
           onChange={(e) => {
             const f = e.target.files?.[0];
@@ -136,7 +134,7 @@ const ToolAudioDropzone: React.FC<ToolAudioDropzoneProps> = ({
         </div>
 
         <p className="text-base sm:text-lg font-heading font-bold text-[#141413] mb-1">
-          {loading ? busyLabel : ctaLabel}
+          {isDecoding && decodeStatus ? decodeStatus : loading ? busyLabel : ctaLabel}
         </p>
         <p className="text-xs sm:text-sm text-stone-500 max-w-md mx-auto mb-5">{helperText}</p>
 

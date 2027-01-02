@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { createApiHandler } from './server/paymentApi.js';
 import { createMixDoctorHandler } from './server/mixDoctorApi.js';
 import { createLeadsApiHandler } from './server/leadsApi.js';
+import { createStemMasterHandler } from './server/stemMasterApi.js';
 import { injectSeoMetaIntoHtml, resolveRequestOrigin } from './server/ogHtmlInjector.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -14,6 +15,9 @@ const distDir = path.join(__dirname, 'dist');
 const port = Number(process.env.PORT) || 8080;
 const paystackSecretKey = (process.env.PAYSTACK_SECRET_KEY || '').trim();
 const geminiApiKey = (process.env.GEMINI_API_KEY || '').trim();
+const stemGpuWorkerUrl = (process.env.STEM_GPU_WORKER_URL || '').trim();
+const stemGpuWorkerToken = (process.env.STEM_GPU_WORKER_TOKEN || '').trim();
+const stemGpuWorkerModel = (process.env.STEM_GPU_WORKER_MODEL || 'bs-roformer-htdemucs-v4').trim();
 
 // Load Firebase project/database config for server-side Auth verification & Firestore transactions
 let firebaseProjectId = process.env.GOOGLE_CLOUD_PROJECT || '';
@@ -42,6 +46,12 @@ const handleMixDoctorApi = createMixDoctorHandler({
 const handleLeadsApi = createLeadsApiHandler({
   firebaseProjectId,
   firestoreDatabaseId,
+});
+
+const handleStemMasterApi = createStemMasterHandler({
+  gpuWorkerUrl: stemGpuWorkerUrl,
+  gpuWorkerToken: stemGpuWorkerToken,
+  gpuWorkerModel: stemGpuWorkerModel,
 });
 
 const MIME_TYPES = {
@@ -84,6 +94,7 @@ const server = http.createServer(async (req, res) => {
     if (await handlePaymentApi(req, res, rawUrl)) return;
     if (await handleMixDoctorApi(req, res, rawUrl)) return;
     if (await handleLeadsApi(req, res, rawUrl)) return;
+    if (await handleStemMasterApi(req, res, rawUrl)) return;
     res.writeHead(404, {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',

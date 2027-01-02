@@ -305,9 +305,18 @@ export function applyMixDoctorPlanToSettings(
 
   const actionSet = new Set(plan.preMasterActions.map((a) => a.id));
   if (actionSet.has('denoise_bedroom')) {
+    const isNarrowVocal = analysis.channels === 1 || analysis.stereoWidthRatio < 0.08;
     next.restoration = {
       ...next.restoration,
       deNoise: plan.noiseSeverity === 'heavy' ? 55 : 32,
+    };
+    next.preMasterNoiseCleanup = {
+      enabled: true,
+      autoDetected: true,
+      mode: isNarrowVocal ? 'vocal' : 'full-mix',
+      strength: plan.noiseSeverity === 'heavy' ? 72 : 52,
+      humFrequency: '50hz',
+      rumbleFilter: true,
     };
   }
   if (actionSet.has('declip_peaks')) {

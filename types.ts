@@ -226,6 +226,24 @@ export interface MasteringSettings {
     deReverb: number;      // 0 - 100
   };
 
+  // Pre-master browser DeepFilterNet3 WASM noise & generator hum cleanup
+  preMasterNoiseCleanup?: {
+    enabled: boolean;
+    autoDetected?: boolean;
+    mode: 'vocal' | 'full-mix';
+    strength: number; // 0 - 100
+    humFrequency: 'off' | '50hz' | '60hz';
+    rumbleFilter?: boolean;
+  };
+
+  // Mastering tier: 'standard' (1 credit) vs 'stem-aware' (2 credits: 4-stem split, vocal lift, log-drum tighten, recombine)
+  masteringTier?: 'standard' | 'stem-aware';
+  stemAwareOptions?: {
+    vocalLiftDb: number;       // +1.5 to +2.5 dB target lift for buried vocals
+    logDrumTighten: number;    // 0 - 100 kick/log-drum transient & mono sub tightness
+    enginePreference?: 'auto' | 'gpu-worker' | 'local';
+  };
+
   // Legacy / quick summary fields
   compressionAmount: number;
   saturationAmount: number;
@@ -233,6 +251,8 @@ export interface MasteringSettings {
   trebleBoost: number;
   aiSettingsApplied?: boolean;
 }
+
+export type MasteringTier = 'standard' | 'stem-aware';
 
 export interface AIPreset {
   id?: string;
@@ -299,6 +319,10 @@ export interface MasteringVariation {
   projectBuffers?: Record<string, AudioBuffer>;
   projectAnalyses?: Record<string, AudioAnalysis>;
   stemGains?: Record<string, number>;
+  stemEngineUsed?: 'bs-roformer-gpu' | 'htdemucs-v4-gpu' | 'browser-4stem-dsp' | null;
+  vocalLiftAppliedDb?: number;
+  noiseReducedDb?: number;
+  noiseEngineUsed?: 'deepfilternet3-wasm' | 'spectral-wiener-dsp' | null;
 }
 
 export interface MasteredTrackInfo {

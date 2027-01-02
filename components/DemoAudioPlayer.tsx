@@ -2,11 +2,39 @@ import React, { useState, useEffect, useRef } from 'react';
 import { processAudio, analyzeAudioBuffer } from '../services/audioProcessingService';
 import { createBaseMasteringSettings } from '../services/masteringPresets';
 import { generateAfrobeatsDemoBuffer } from '../utils/demoTrackGenerator';
+import { CROSSFADE_DURATION_SEC, CrossfadeAudioController } from '../utils/crossfadePlayer';
 import { AudioAnalysis, Genre } from '../types';
 import { IconPlay, IconPause } from '../constants';
 import WaveformCanvas from './WaveformCanvas';
 
+export interface DemoTrackEntry {
+  id: string;
+  title: string;
+  subtitle: string;
+  genre?: string;
+  unmasteredUrl: string;
+  masteredUrl: string;
+}
+
+interface LoadedDemoBuffers {
+  original: AudioBuffer;
+  mastered: AudioBuffer;
+  beforeStats: AudioAnalysis;
+  afterStats: AudioAnalysis;
+}
+
+const DEFAULT_FALLBACK_ENTRY: DemoTrackEntry = {
+  id: 'lagos-bounce',
+  title: 'Lagos Bounce',
+  subtitle: 'Afrobeats demo track',
+  genre: 'Afrobeats',
+  unmasteredUrl: '/demo/unmastered.mp3',
+  masteredUrl: '/demo/mastered.mp3',
+};
+
 const DemoAudioPlayer: React.FC = () => {
+  const [tracks, setTracks] = useState<DemoTrackEntry[]>([DEFAULT_FALLBACK_ENTRY]);
+  const [activeTrackId, setActiveTrackId] = useState<string>(DEFAULT_FALLBACK_ENTRY.id);
   const [isPreparing, setIsPreparing] = useState(true);
   const [isPlaying, setIsPlaying] = useState(false);
   const [mode, setMode] = useState<'mastered' | 'original'>('mastered');
@@ -16,63 +44,91 @@ const DemoAudioPlayer: React.FC = () => {
   const [afterStats, setAfterStats] = useState<AudioAnalysis | null>(null);
 
   const audioCtxRef = useRef<AudioContext | null>(null);
-  const sourceRef = useRef<AudioBufferSourceNode | null>(null);
-  const gainRef = useRef<GainNode | null>(null);
+  const playerRef = useRef<CrossfadeAudioController | null>(null);
+  const bufferCacheRef = useRef<Record<string, LoadedDemoBuffers>>({});
   const originalRef = useRef<AudioBuffer | null>(null);
   const masteredRef = useRef<AudioBuffer | null>(null);
   const offsetRef = useRef(0);
-  const startedAtRef = useRef(0);
   const rafRef = useRef(0);
+
+  const decodePairFromUrls = async (
+    unmasteredUrl: string,
+    masteredUrl: string
+  ): Promise<{ raw: AudioBuffer; mastered: AudioBuffer } | null> => {
+    try {
+      const [rawRes, masterRes] = await Promise.all([fetch(unmasteredUrl), fetch(masteredUrl)]);
+      const rawCt = rawRes.headers.get('content-type') || '';
+      const masCt = masterRes.headers.get('content-type') || '';
+      if (!rawRes.ok || !masterRes.ok || !rawCt.startsWith('audio/') || !masCt.startsWith('audio/')) {
+        return null;
+      }
+      const Ctx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const decodeCtx = new Ctx();
+      try {
+        const [rawAb, masAb] = await Promise.all([rawRes.arrayBuffer(), masterRes.arrayBuffer()]);
+        const raw = await decodeCtx.decodeAudioData(rawAb);
+        const mastered = await decodeCtx.decodeAudioData(masAb);
+        return { raw, mastered };
+      } finally {
+        decodeCtx.close().catch(() => {});
+      }
+    } catch {
+      return null;
+    }
+  };
+
+  const loadTrackEntry = async (entry: DemoTrackEntry): Promise<LoadedDemoBuffers> => {
+    const cached = bufferCacheRef.current[entry.id];
+    if (cached) return cached;
+
+    let pair = await decodePairFromUrls(entry.unmasteredUrl, entry.masteredUrl);
+    if (!pair) {
+      const raw = generateAfrobeatsDemoBuffer(44100);
+      const settings = createBaseMasteringSettings(Genre.AFROBEATS);
+      const mastered = await processAudio(raw, settings);
+      pair = { raw, mastered };
+    }
+
+    const loaded: LoadedDemoBuffers = {
+      original: pair.raw,
+      mastered: pair.mastered,
+      beforeStats: analyzeAudioBuffer(pair.raw),
+      afterStats: analyzeAudioBuffer(pair.mastered),
+    };
+    bufferCacheRef.current[entry.id] = loaded;
+    return loaded;
+  };
 
   useEffect(() => {
     let active = true;
     const init = async () => {
       try {
-        let raw: AudioBuffer | null = null;
-        let mastered: AudioBuffer | null = null;
-
-        // If real studio before/after files are dropped into public/demo/, load them automatically
+        let manifestEntries: DemoTrackEntry[] = [DEFAULT_FALLBACK_ENTRY];
         try {
-          const [rawRes, masterRes] = await Promise.all([
-            fetch('/demo/unmastered.mp3'),
-            fetch('/demo/mastered.mp3'),
-          ]);
-          const rawCt = rawRes.headers.get('content-type') || '';
-          const masCt = masterRes.headers.get('content-type') || '';
-          if (rawRes.ok && masterRes.ok && rawCt.startsWith('audio/') && masCt.startsWith('audio/')) {
-            const Ctx =
-              window.AudioContext ||
-              (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-            const decodeCtx = new Ctx();
-            try {
-              const [rawAb, masAb] = await Promise.all([
-                rawRes.arrayBuffer(),
-                masterRes.arrayBuffer(),
-              ]);
-              raw = await decodeCtx.decodeAudioData(rawAb);
-              mastered = await decodeCtx.decodeAudioData(masAb);
-            } finally {
-              decodeCtx.close().catch(() => {});
+          const manifestRes = await fetch('/demo/manifest.json');
+          const ct = manifestRes.headers.get('content-type') || '';
+          if (manifestRes.ok && ct.includes('application/json')) {
+            const parsed = (await manifestRes.json()) as { tracks?: DemoTrackEntry[] };
+            if (Array.isArray(parsed?.tracks) && parsed.tracks.length > 0) {
+              manifestEntries = parsed.tracks;
             }
           }
         } catch {
-          // Real demo audio not uploaded yet; use studio Afrobeats synthesis fallback below
+          // No multi-track demo manifest yet; fall back to single /demo/unmastered.mp3 + /demo/mastered.mp3
         }
 
-        if (!raw || !mastered) {
-          raw = generateAfrobeatsDemoBuffer(44100);
-          const settings = createBaseMasteringSettings(Genre.AFROBEATS);
-          mastered = await processAudio(raw, settings);
-        }
-
-        const before = analyzeAudioBuffer(raw);
-        const after = analyzeAudioBuffer(mastered);
-
+        const firstEntry = manifestEntries[0];
+        const loaded = await loadTrackEntry(firstEntry);
         if (!active) return;
-        originalRef.current = raw;
-        masteredRef.current = mastered;
-        setBeforeStats(before);
-        setAfterStats(after);
+
+        setTracks(manifestEntries);
+        setActiveTrackId(firstEntry.id);
+        originalRef.current = loaded.original;
+        masteredRef.current = loaded.mastered;
+        setBeforeStats(loaded.beforeStats);
+        setAfterStats(loaded.afterStats);
       } catch (err) {
         console.error('Demo synthesis failed:', err);
       } finally {
@@ -84,63 +140,64 @@ const DemoAudioPlayer: React.FC = () => {
     return () => {
       active = false;
       cancelAnimationFrame(rafRef.current);
-      try {
-        sourceRef.current?.stop();
-      } catch {}
+      playerRef.current?.dispose();
+      playerRef.current = null;
       audioCtxRef.current?.close().catch(() => {});
     };
   }, []);
 
-  const computeGainForMode = (targetMode: 'mastered' | 'original', match: boolean) => {
-    if (!match || !beforeStats || !afterStats) return 1.0;
+  const computeGainForMode = (
+    targetMode: 'mastered' | 'original',
+    match: boolean,
+    before = beforeStats,
+    after = afterStats
+  ) => {
+    if (!match || !before || !after) return 1.0;
     if (targetMode === 'mastered') {
-      const diffDb = beforeStats.integratedLufs - afterStats.integratedLufs;
+      const diffDb = before.integratedLufs - after.integratedLufs;
       return Math.pow(10, Math.max(-24, Math.min(0, diffDb)) / 20);
     }
     return 1.0;
   };
 
-  const startPlayback = (startOffset: number, targetMode: 'mastered' | 'original', match: boolean) => {
+  const ensurePlayer = () => {
+    if (!audioCtxRef.current) {
+      const Ctx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const ctx = new Ctx();
+      audioCtxRef.current = ctx;
+      playerRef.current = new CrossfadeAudioController(ctx, ctx.destination);
+    }
+    return playerRef.current!;
+  };
+
+  const startPlayback = (
+    startOffset: number,
+    targetMode: 'mastered' | 'original',
+    match: boolean,
+    before = beforeStats,
+    after = afterStats
+  ) => {
     const buffer = targetMode === 'mastered' ? masteredRef.current : originalRef.current;
     if (!buffer) return;
 
-    if (!audioCtxRef.current) {
-      const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      audioCtxRef.current = new Ctx();
-      gainRef.current = audioCtxRef.current.createGain();
-      gainRef.current.connect(audioCtxRef.current.destination);
-    }
+    const player = ensurePlayer();
+    const safeOffset = player.startOrCrossfade({
+      buffer,
+      offsetSec: startOffset,
+      targetGain: computeGainForMode(targetMode, match, before, after),
+      loop: true,
+      fadeSec: CROSSFADE_DURATION_SEC,
+    });
 
-    const ctx = audioCtxRef.current;
-    if (ctx.state === 'suspended') ctx.resume();
-
-    if (sourceRef.current) {
-      sourceRef.current.onended = null;
-      try {
-        sourceRef.current.stop();
-      } catch {}
-    }
-
-    const src = ctx.createBufferSource();
-    src.buffer = buffer;
-    src.loop = true;
-    if (gainRef.current) {
-      gainRef.current.gain.setTargetAtTime(computeGainForMode(targetMode, match), ctx.currentTime, 0.015);
-      src.connect(gainRef.current);
-    } else {
-      src.connect(ctx.destination);
-    }
-
-    const safeOffset = ((startOffset % buffer.duration) + buffer.duration) % buffer.duration;
-    src.start(0, safeOffset);
-    sourceRef.current = src;
-    startedAtRef.current = ctx.currentTime - safeOffset;
+    offsetRef.current = safeOffset;
     setIsPlaying(true);
 
     cancelAnimationFrame(rafRef.current);
     const tick = () => {
-      if (!audioCtxRef.current || !buffer) return;
-      const elapsed = (audioCtxRef.current.currentTime - startedAtRef.current) % buffer.duration;
+      if (!playerRef.current || !playerRef.current.playing || !buffer) return;
+      const elapsed = playerRef.current.getCurrentPosition();
       offsetRef.current = elapsed;
       setProgress(elapsed / buffer.duration);
       rafRef.current = requestAnimationFrame(tick);
@@ -150,11 +207,8 @@ const DemoAudioPlayer: React.FC = () => {
 
   const stopPlayback = () => {
     cancelAnimationFrame(rafRef.current);
-    if (sourceRef.current) {
-      try {
-        sourceRef.current.stop();
-      } catch {}
-      sourceRef.current = null;
+    if (playerRef.current) {
+      offsetRef.current = playerRef.current.stop(false, CROSSFADE_DURATION_SEC);
     }
     setIsPlaying(false);
   };
@@ -166,14 +220,39 @@ const DemoAudioPlayer: React.FC = () => {
 
   const handleSwitchMode = (nextMode: 'mastered' | 'original') => {
     setMode(nextMode);
-    if (isPlaying) startPlayback(offsetRef.current, nextMode, loudnessMatch);
+    if (isPlaying) {
+      const livePos = playerRef.current ? playerRef.current.getCurrentPosition() : offsetRef.current;
+      offsetRef.current = livePos;
+      startPlayback(livePos, nextMode, loudnessMatch);
+    }
+  };
+
+  const handleSelectTrack = async (entry: DemoTrackEntry) => {
+    if (entry.id === activeTrackId) return;
+    const wasPlaying = isPlaying;
+    setIsPreparing(true);
+    setActiveTrackId(entry.id);
+    try {
+      const loaded = await loadTrackEntry(entry);
+      originalRef.current = loaded.original;
+      masteredRef.current = loaded.mastered;
+      setBeforeStats(loaded.beforeStats);
+      setAfterStats(loaded.afterStats);
+      offsetRef.current = 0;
+      setProgress(0);
+      if (wasPlaying) {
+        startPlayback(0, mode, loudnessMatch, loaded.beforeStats, loaded.afterStats);
+      }
+    } finally {
+      setIsPreparing(false);
+    }
   };
 
   const handleToggleMatch = () => {
     const next = !loudnessMatch;
     setLoudnessMatch(next);
-    if (isPlaying && gainRef.current && audioCtxRef.current) {
-      gainRef.current.gain.setTargetAtTime(computeGainForMode(mode, next), audioCtxRef.current.currentTime, 0.02);
+    if (isPlaying && playerRef.current) {
+      playerRef.current.setTargetGain(computeGainForMode(mode, next), CROSSFADE_DURATION_SEC);
     }
   };
 
@@ -184,11 +263,33 @@ const DemoAudioPlayer: React.FC = () => {
     if (isPlaying) startPlayback(offsetRef.current, mode, loudnessMatch);
   };
 
+  const activeEntry = tracks.find((t) => t.id === activeTrackId) || tracks[0];
   const activeBuffer = mode === 'mastered' ? masteredRef.current : originalRef.current;
-  const activeStats = mode === 'mastered' ? afterStats : beforeStats;
 
   return (
     <div className="studio-panel rounded-xl p-5 sm:p-6">
+      {tracks.length > 1 && (
+        <div className="flex flex-wrap items-center gap-1.5 mb-4 pb-3 border-b border-hairline">
+          {tracks.map((entry) => {
+            const active = entry.id === activeEntry.id;
+            return (
+              <button
+                key={entry.id}
+                type="button"
+                onClick={() => handleSelectTrack(entry)}
+                className={`px-3 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-[#141413] text-white'
+                    : 'bg-surface border border-hairline text-stone-600 hover:text-[#141413]'
+                }`}
+              >
+                {entry.title}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-5">
         <div className="flex items-center gap-3.5">
           <button
@@ -202,15 +303,13 @@ const DemoAudioPlayer: React.FC = () => {
           </button>
           <div>
             <p className="text-base font-heading font-semibold text-[#141413] tracking-tight">
-              Lagos Bounce
+              {activeEntry.title}
             </p>
-            <p className="text-xs text-stone-500">
-              Afrobeats demo track
-            </p>
+            <p className="text-xs text-stone-500">{activeEntry.subtitle}</p>
           </div>
         </div>
 
-        {/* Before / After Toggle */}
+        {/* Before / After Toggle (Zero-Click 10 ms Crossfade) */}
         <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex rounded-lg bg-surface border border-hairline p-1">
             <button

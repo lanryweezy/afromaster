@@ -6,6 +6,7 @@ import ProFeatureGateModal from '../components/ProFeatureGateModal';
 import { useAppContext } from '../contexts/AppContext';
 import { AlbumTrackSequence, AppPage, ProFeatureId, UploadedTrack } from '../types';
 import { analyzeAudioBuffer } from '../services/audioAnalysisService';
+import { decodeAudioFileSafely } from '../services/audioDecoderService';
 import { applyMixHealthAutoFix } from '../services/masteringPresets';
 import { DEFAULT_TRACK_SEQUENCE } from '../services/albumSequencerService';
 import { generateAfrobeatsDemoBuffer } from '../utils/demoTrackGenerator';
@@ -64,29 +65,19 @@ const UploadAudioPage: React.FC = () => {
     setError(null);
     setMasteringVariations([]);
 
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    const ctx = new AudioCtx();
-
     try {
       const decoded: UploadedTrack[] = [];
       for (let i = 0; i < files.length; i++) {
         const file = files[i];
-        if (!file || file.size === 0) {
-          throw new Error(`"${file?.name || 'This file'}" appears empty (0 bytes).`);
-        }
-        setDecodeStatus(`Loading ${file.name}...`);
-        const arrayBuffer = await file.arrayBuffer();
-        const buffer = await ctx.decodeAudioData(arrayBuffer);
-        if (!buffer || buffer.duration < 0.5) {
-          throw new Error(`"${file.name}" is too short to master. Upload a clip at least 1 second long.`);
-        }
+        const { buffer, report } = await decodeAudioFileSafely(file, {
+          onStatus: (msg) => setDecodeStatus(msg),
+        });
+        setDecodeStatus(`Checking ${file.name}...`);
         const analysis = analyzeAudioBuffer(buffer);
         if (analysis.samplePeakDb <= -80) {
           throw new Error(`"${file.name}" sounds completely silent. Check your export and try again.`);
         }
-        analyticsService.trackFileUpload(file.size, file.type || file.name.split('.').pop() || 'audio');
+        analyticsService.trackFileUpload(file.size, report.containerFormat || file.type || 'audio');
         decoded.push({
           id: `track_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 7)}`,
           file,
@@ -120,10 +111,7 @@ const UploadAudioPage: React.FC = () => {
     } catch (err) {
       console.error('Audio decode error:', err);
       const msg =
-        err instanceof Error &&
-        (err.message.includes('empty') ||
-          err.message.includes('short') ||
-          err.message.includes('silent'))
+        err instanceof Error && err.message
           ? err.message
           : 'Could not read this audio file. Please upload a valid WAV, FLAC, AIFF, MP3, M4A, or OGG file.';
       setError(msg);
@@ -131,7 +119,6 @@ const UploadAudioPage: React.FC = () => {
     } finally {
       setIsDecoding(false);
       setDecodeStatus('');
-      ctx.close().catch(() => {});
     }
   };
 

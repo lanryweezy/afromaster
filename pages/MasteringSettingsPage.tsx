@@ -23,6 +23,7 @@ import {
   applyMixHealthAutoFix,
 } from '../services/masteringPresets';
 import { analyzeAudioBuffer } from '../services/audioAnalysisService';
+import { decodeAudioFileSafely } from '../services/audioDecoderService';
 import {
   CURATED_REFERENCE_LIBRARY,
   CuratedReferenceProfile,
@@ -152,13 +153,8 @@ const MasteringSettingsPage: React.FC = () => {
     if (!file) return;
     setIsDecodingRef(true);
     setRefError(null);
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    const ctx = new AudioCtx();
     try {
-      const arrayBuffer = await file.arrayBuffer();
-      const buffer = await ctx.decodeAudioData(arrayBuffer);
+      const { buffer } = await decodeAudioFileSafely(file);
       const analysis = analyzeAudioBuffer(buffer);
       updateSettings({
         referenceTrackFile: file,
@@ -170,11 +166,14 @@ const MasteringSettingsPage: React.FC = () => {
           matchEq: true,
         },
       });
-    } catch {
-      setRefError('Could not read that reference file. Try a WAV or MP3.');
+    } catch (err) {
+      setRefError(
+        err instanceof Error
+          ? err.message
+          : 'Could not read that reference file. Try a WAV, MP3, FLAC, or M4A.'
+      );
     } finally {
       setIsDecodingRef(false);
-      ctx.close().catch(() => {});
     }
   };
 
@@ -396,6 +395,151 @@ const MasteringSettingsPage: React.FC = () => {
               );
             })}
           </div>
+        </div>
+
+        {/* Mastering Tier: Standard (1 Credit) vs Stem-Aware (2 Credits) */}
+        <div className="pt-5 border-t border-hairline space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-mono uppercase tracking-wider text-stone-500">
+              Mastering Engine
+            </p>
+            {(mixDoctor?.vocalBalance === 'buried' || leadTrack.analysis.mixHealth.score < 68) && (
+              <span className="text-[11px] font-mono text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded">
+                Stem-Aware recommended for this mix
+              </span>
+            )}
+          </div>
+          <div className="grid sm:grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              onClick={() => updateSettings({ masteringTier: 'standard' })}
+              className={`p-4 rounded-xl border text-left transition-colors cursor-pointer ${
+                (masteringSettings.masteringTier || 'standard') === 'standard'
+                  ? 'bg-[#141413] border-[#141413] text-white'
+                  : 'bg-surface/60 border-hairline text-[#141413] hover:border-stone-400'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <span
+                  className={`text-sm font-semibold ${
+                    (masteringSettings.masteringTier || 'standard') === 'standard'
+                      ? 'text-white'
+                      : 'text-[#141413]'
+                  }`}
+                >
+                  Standard Master
+                </span>
+                <span
+                  className={`text-[10px] font-mono px-2 py-0.5 rounded ${
+                    (masteringSettings.masteringTier || 'standard') === 'standard'
+                      ? 'bg-white/15 text-white'
+                      : 'bg-white border border-hairline text-stone-600'
+                  }`}
+                >
+                  1 Credit
+                </span>
+              </div>
+              <p
+                className={`text-xs leading-relaxed ${
+                  (masteringSettings.masteringTier || 'standard') === 'standard'
+                    ? 'text-stone-300'
+                    : 'text-stone-500'
+                }`}
+              >
+                Clean stereo mastering for songs that already have a good vocal and beat balance.
+              </p>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => updateSettings({ masteringTier: 'stem-aware' })}
+              className={`p-4 rounded-xl border text-left transition-colors cursor-pointer ${
+                masteringSettings.masteringTier === 'stem-aware'
+                  ? 'bg-[#141413] border-[#141413] text-white'
+                  : 'bg-surface/60 border-hairline text-[#141413] hover:border-stone-400'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <span
+                  className={`text-sm font-semibold ${
+                    masteringSettings.masteringTier === 'stem-aware'
+                      ? 'text-white'
+                      : 'text-[#141413]'
+                  }`}
+                >
+                  Stem-Aware Master
+                </span>
+                <span
+                  className={`text-[10px] font-mono px-2 py-0.5 rounded ${
+                    masteringSettings.masteringTier === 'stem-aware'
+                      ? 'bg-amber-400/20 text-amber-200 border border-amber-400/30'
+                      : 'bg-amber-50 border border-amber-200 text-amber-900'
+                  }`}
+                >
+                  2 Credits
+                </span>
+              </div>
+              <p
+                className={`text-xs leading-relaxed ${
+                  masteringSettings.masteringTier === 'stem-aware'
+                    ? 'text-stone-300'
+                    : 'text-stone-500'
+                }`}
+              >
+                Splits Vocals, Drums, Bass &amp; Instruments, lifts buried vocals (+1.5 to +2.5 dB), tightens log drums, recombines &amp; masters.
+              </p>
+            </button>
+          </div>
+        </div>
+
+        {/* Pre-Master Bedroom Noise & Hum Cleanup (DeepFilterNet3 WASM + 50/60 Hz hum notch) */}
+        <div className="rounded-xl bg-surface/60 border border-hairline p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="text-sm font-semibold text-[#141413]">
+                Pre-master noise &amp; hum cleanup
+              </p>
+              {(masteringSettings.preMasterNoiseCleanup?.autoDetected ||
+                leadTrack.analysis.noiseFloorDb > -52) && (
+                <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800">
+                  Noise detected
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-stone-500 mt-0.5">
+              Strips AC hum, generator buzz, and mic hiss before mastering so loudness never amplifies noise.
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={Boolean(masteringSettings.preMasterNoiseCleanup?.enabled)}
+            onClick={() => {
+              const cur = masteringSettings.preMasterNoiseCleanup || {
+                enabled: false,
+                autoDetected: false,
+                mode: (leadTrack.analysis.channels === 1 || leadTrack.analysis.stereoWidthRatio < 0.08
+                  ? 'vocal'
+                  : 'full-mix') as 'vocal' | 'full-mix',
+                strength: 56,
+                humFrequency: '50hz' as const,
+                rumbleFilter: true,
+              };
+              updateSettings({
+                preMasterNoiseCleanup: {
+                  ...cur,
+                  enabled: !cur.enabled,
+                },
+              });
+            }}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-mono font-semibold border transition-colors cursor-pointer shrink-0 ${
+              masteringSettings.preMasterNoiseCleanup?.enabled
+                ? 'bg-[#141413] border-[#141413] text-white'
+                : 'bg-white border-hairline text-stone-600 hover:border-[#141413] hover:text-[#141413]'
+            }`}
+          >
+            {masteringSettings.preMasterNoiseCleanup?.enabled ? 'On' : 'Off'}
+          </button>
         </div>
 
         {/* Optional Reference Track */}

@@ -7,6 +7,7 @@ import {
 } from '../../services/noiseRemovalService';
 import { analyzeAudioBuffer } from '../../services/audioAnalysisService';
 import { encodeWAV } from '../../utils/wavEncoder';
+import { CROSSFADE_DURATION_SEC, CrossfadeAudioController } from '../../utils/crossfadePlayer';
 import { useAppContext } from '../../contexts/AppContext';
 import ToolAudioDropzone, { LoadedToolAudio } from './ToolAudioDropzone';
 import Button from '../Button';
@@ -29,28 +30,24 @@ const NoiseRemoverTool: React.FC = () => {
   const [progressStage, setProgressStage] = useState('');
   const [result, setResult] = useState<NoiseRemovalResult | null>(null);
 
-  // Synchronized Before/After Audition Player
+  // Synchronized zero-click 10 ms crossfade Before/After Audition Player
   const [listenMode, setListenMode] = useState<'clean' | 'original'>('clean');
   const [isPlaying, setIsPlaying] = useState(false);
   const audioCtxRef = useRef<AudioContext | null>(null);
-  const sourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const playerRef = useRef<CrossfadeAudioController | null>(null);
   const offsetRef = useRef(0);
-  const startedAtRef = useRef(0);
 
   const stopPlayback = () => {
-    if (sourceRef.current) {
-      sourceRef.current.onended = null;
-      try {
-        sourceRef.current.stop();
-      } catch {}
-      sourceRef.current = null;
+    if (playerRef.current) {
+      offsetRef.current = playerRef.current.stop(false, CROSSFADE_DURATION_SEC);
     }
     setIsPlaying(false);
   };
 
   useEffect(() => {
     return () => {
-      stopPlayback();
+      playerRef.current?.dispose();
+      playerRef.current = null;
       audioCtxRef.current?.close().catch(() => {});
     };
   }, []);
@@ -63,38 +60,27 @@ const NoiseRemoverTool: React.FC = () => {
       const Ctx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      audioCtxRef.current = new Ctx();
+      const ctx = new Ctx();
+      audioCtxRef.current = ctx;
+      playerRef.current = new CrossfadeAudioController(ctx, ctx.destination);
     }
-    const ctx = audioCtxRef.current;
-    if (ctx.state === 'suspended') ctx.resume();
-
-    if (sourceRef.current) {
-      sourceRef.current.onended = null;
-      try {
-        sourceRef.current.stop();
-      } catch {}
-    }
-
-    const src = ctx.createBufferSource();
-    src.buffer = buffer;
-    src.connect(ctx.destination);
-    const safeOffset = Math.max(0, Math.min(buffer.duration - 0.05, startSec));
-    src.start(0, safeOffset);
-    startedAtRef.current = ctx.currentTime - safeOffset;
-    sourceRef.current = src;
+    const player = playerRef.current!;
+    offsetRef.current = player.startOrCrossfade({
+      buffer,
+      offsetSec: startSec,
+      targetGain: 1.0,
+      loop: false,
+      fadeSec: CROSSFADE_DURATION_SEC,
+      onEnded: () => {
+        offsetRef.current = 0;
+        setIsPlaying(false);
+      },
+    });
     setIsPlaying(true);
-
-    src.onended = () => {
-      offsetRef.current = 0;
-      setIsPlaying(false);
-    };
   };
 
   const handleTogglePlay = () => {
     if (isPlaying) {
-      if (audioCtxRef.current) {
-        offsetRef.current = Math.max(0, audioCtxRef.current.currentTime - startedAtRef.current);
-      }
       stopPlayback();
     } else {
       startPlayback(listenMode, offsetRef.current);
@@ -103,8 +89,8 @@ const NoiseRemoverTool: React.FC = () => {
 
   const handleSwitchListen = (next: 'clean' | 'original') => {
     setListenMode(next);
-    if (isPlaying && audioCtxRef.current) {
-      const curPos = Math.max(0, audioCtxRef.current.currentTime - startedAtRef.current);
+    if (isPlaying && playerRef.current) {
+      const curPos = playerRef.current.getCurrentPosition();
       offsetRef.current = curPos;
       startPlayback(next, curPos);
     }
